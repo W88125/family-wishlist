@@ -4,112 +4,84 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Family wishlist</title>
-<meta name="description" content="A shared family wishlist: everyone adds gift ideas for themselves and others, and claims gifts without spoiling the surprise.">
+<meta name="description" content="A shared family wishlist: gift ideas for yourself and others, group gifts, gift history and seasonal themes, without spoiling the surprise.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='12' width='24' height='16' rx='2' fill='%23c8102e'/%3E%3Crect x='2' y='8' width='28' height='6' rx='2' fill='%23e0263f'/%3E%3Crect x='14' y='8' width='4' height='20' fill='%23f2b705'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='12' width='24' height='16' rx='3' fill='%23f6c445'/%3E%3Crect x='2' y='8' width='28' height='6' rx='3' fill='%23f6c445'/%3E%3Crect x='14' y='8' width='4' height='20' fill='%23c8102e'/%3E%3C/svg%3E">
 </head>
 <body>
 <header class="band">
+  <div id="scene" aria-hidden="true"></div>
+  <div id="particles" aria-hidden="true"></div>
   <div class="wrap top">
-    <svg class="gift" viewBox="0 0 64 64" aria-hidden="true">
-      <rect x="8" y="26" width="48" height="32" rx="4" fill="#fff" opacity=".95"/>
-      <rect x="4" y="18" width="56" height="12" rx="4" fill="#fff"/>
-      <rect x="28" y="18" width="8" height="40" fill="#f2b705"/>
-      <path d="M32 18c-6-12-20-10-16-2 2 4 10 2 16 2zm0 0c6-12 20-10 16-2-2 4-10 2-16 2z" fill="#f2b705"/>
-    </svg>
     <div class="titles">
       <h1 id="familyTitle">Family wishlist</h1>
-      <p class="sub">Add ideas for yourself and others. Claim a gift without spoiling the surprise.</p>
+      <p id="countdown" class="sub"></p>
     </div>
-    <div id="meBox" class="me" hidden>
-      <span>You're <strong id="meName"></strong></span>
-      <button id="switchMe" class="link">Not you?</button>
+    <div class="ctrls">
+      <select id="seasonSel" class="pill"></select>
+      <button id="langBtn" type="button" class="pill">FR</button>
+      <div id="meBox" class="me" hidden>
+        <strong id="meName"></strong>
+        <button id="signOut" type="button" class="link light"></button>
+      </div>
     </div>
   </div>
   <nav class="wrap tabs" id="tabs" hidden aria-label="Lists"></nav>
 </header>
 
-<p id="demo" class="demo" hidden>Demo mode: everything stays in this browser. The family code is <strong>demo</strong>.</p>
+<p id="demo" class="demo" data-i18n="demoBanner" hidden></p>
 
 <main class="wrap">
-  <section id="gate" class="panel" hidden>
-    <h2>Enter your family code</h2>
-    <p>Ask whoever set this up for the code. You only need to type it once on this device.</p>
-    <form id="gateForm" class="row">
-      <label class="sr" for="codeIn">Family code</label>
-      <input id="codeIn" autocomplete="off" required placeholder="Family code">
-      <button class="btn">Open the wishlist</button>
+  <section id="auth" class="panel" hidden>
+    <h2 data-i18n="authTitle">Sign in</h2>
+    <p data-i18n="authText"></p>
+    <form id="authForm" class="row">
+      <input id="email" type="email" required autocomplete="email" data-i18n-ph="emailPh" aria-label="Email">
+      <button class="btn" data-i18n="sendLink">Send me a link</button>
     </form>
-    <p id="gateErr" class="err" role="alert"></p>
+    <p id="authMsg" class="note" role="status"></p>
   </section>
 
-  <section id="who" class="panel" hidden>
-    <h2>Who are you?</h2>
-    <div id="whoList" class="chips"></div>
-    <form id="newForm" class="row">
-      <label class="sr" for="newName">Your name</label>
-      <input id="newName" maxlength="40" required placeholder="New here? Type your name">
-      <button class="btn">Join</button>
+  <section id="join" class="panel" hidden>
+    <h2 data-i18n="joinTitle">Join the family</h2>
+    <p data-i18n="joinText"></p>
+    <form id="codeForm" class="row">
+      <input id="codeIn" autocomplete="off" required data-i18n-ph="codePh" aria-label="Family code">
+      <button class="btn" data-i18n="continue">Continue</button>
     </form>
-    <button id="resetCode" class="link">Use a different family code</button>
+    <div id="joinPick" hidden>
+      <h3 data-i18n="whichOne">Which one are you?</h3>
+      <div id="joinList" class="chips"></div>
+      <form id="joinNew" class="row">
+        <input id="joinName" maxlength="40" required data-i18n-ph="newNamePh" aria-label="Name">
+        <button class="btn" data-i18n="join">Join</button>
+      </form>
+    </div>
+    <p id="joinErr" class="err" role="alert"></p>
+    <button id="joinOut" type="button" class="link" data-i18n="signOut">Sign out</button>
   </section>
 
-  <section id="main" hidden>
-    <div class="listHead">
-      <div>
-        <h2 id="listTitle"></h2>
-        <p id="listNote" class="note"></p>
-      </div>
-      <button id="addBtn" class="btn">Add a gift idea</button>
-    </div>
-    <div class="tools" id="tools">
-      <label class="sr" for="q">Search</label>
-      <input id="q" type="search" placeholder="Search gifts">
-      <label class="sr" for="sort">Sort</label>
-      <select id="sort">
-        <option value="priority">Most wanted first</option>
-        <option value="new">Newest first</option>
-        <option value="cheap">Price: low to high</option>
-        <option value="dear">Price: high to low</option>
-      </select>
-      <label class="check"><input id="avail" type="checkbox"> Not claimed yet</label>
-    </div>
-    <p id="summary" class="summary" hidden></p>
-    <div id="list" class="grid"></div>
-  </section>
+  <section id="main" hidden><div id="view"></div></section>
 </main>
 
 <dialog id="dlg">
-  <form id="itemForm" method="dialog">
-    <h2 id="dlgTitle">Add a gift idea</h2>
-    <label>For <select id="fFor" required></select></label>
-    <p id="fHint" class="note"></p>
-    <label>What is it? <input id="fTitle" maxlength="120" required placeholder="Cosy wool socks"></label>
-    <label>Link (optional) <input id="fUrl" type="url" inputmode="url" placeholder="https://..."></label>
-    <div class="two">
-      <label>Price (optional) <input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal"></label>
-      <label>How much is it wanted?
-        <select id="fPrio">
-          <option value="1">Top wish</option>
-          <option value="2" selected>Would love</option>
-          <option value="3">Nice to have</option>
-        </select>
-      </label>
-    </div>
-    <label>Notes (optional) <textarea id="fNotes" maxlength="500" rows="3" placeholder="Size, colour, where to find it..."></textarea></label>
+  <form id="dlgForm" method="dialog">
+    <h2 id="dlgTitle"></h2>
+    <div id="dlgBody"></div>
     <div class="actions">
-      <button type="button" id="cancelDlg" class="btn ghost">Cancel</button>
-      <button id="saveDlg" class="btn">Save</button>
+      <button type="button" id="dlgCancel" class="btn ghost">Cancel</button>
+      <button id="dlgSave" class="btn">Save</button>
     </div>
   </form>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
-<script src="app.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>

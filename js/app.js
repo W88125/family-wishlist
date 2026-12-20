@@ -1,0 +1,820 @@
+import { makeBackend } from './backend.js';
+import { t, getLang, setLang, applyStatic } from './i18n.js';
+import { THEMES, seasonFor, applyTheme, mascot } from './themes.js';
+import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
+import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
+
+const C = window.WISHLIST_CONFIG || {};
+const api = makeBackend(C);
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem('wl2.' + k)); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem('wl2.' + k) : localStorage.setItem('wl2.' + k, JSON.stringify(v)); } catch {} }
+};
+
+const S = {
+  me: null, people: [], items: [], occasions: [], config: {},
+  view: store.get('view'), shopCity: store.get('shopCity') || '',
+  f: { q: '', sort: 'priority', occ: '', shop: '', city: '', avail: false },
+  histPerson: '', recOffset: 0, ai: {}, photo: null
+};
+const SPECIAL = ['pool', 'shopping', 'history', 'family'];
+
+/* ---------------- small helpers ---------------- */
+const locale = () => (getLang() === 'fr' ? 'fr-FR' : 'en-GB');
+function money(v) {
+  if (v == null || v === '') return '';
+  try { return new Intl.NumberFormat(locale(), { style: 'currency', currency: C.currency || 'EUR', maximumFractionDigits: +v % 1 ? 2 : 0 }).format(+v); }
+  catch { return String(v); }
+}
+const pad = n => String(n).padStart(2, '0');
+const isoD = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseD = s => { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+const today0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+const fmtDate = s => parseD(s).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' });
+const daysUntil = s => Math.round((parseD(s) - today0()) / 864e5);
+const fold = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const num = v => (v === '' || v == null ? null : Math.round(+v * 100) / 100);
+const normUrl = u => { u = (u || '').trim(); return u && !/^https?:\/\//i.test(u) ? 'https://' + u : u; };
+const safeImg = u => u && (/^https:\/\//i.test(u) || (api.kind === 'demo' && /^data:image\//.test(u)));
+
+const P = id => S.people.find(p => p.id === id);
+const nameOf = id => P(id)?.name || t('someone');
+const raised = i => i.contributions.reduce((s, c) => s + +c.amount, 0);
+const myShare = i => i.contributions.find(c => c.person_id === S.me);
+const canManage = id => id === S.me || (P(id) && !P(id).linked);
+const platforms = () => S.config.platforms || [];
+const cities = () => S.config.cities || [];
+const shopCity = () => S.shopCity || P(S.me)?.city || cities()[0] || '';
+const shopName = s => (s ? platform(s)?.id === 'local' ? t('localShop') : platform(s)?.name || s : '');
+const themeChoice = () => store.get('theme') || 'auto';
+const season = () => (themeChoice() === 'auto' ? seasonFor() : themeChoice());
+
+/* similar titles, for "already given" warnings and matching */
+const STOP = new Set('the and for with from set kit new pair big small des les une pour avec sur dans aux par'.split(' '));
+const words = s => fold(s).split(/[^a-z0-9]+/).filter(w => w.length > 2 && !STOP.has(w));
+function similar(a, b) {
+  const A = [...new Set(words(a))], B = [...new Set(words(b))];
+  if (!A.length || !B.length) return false;
+  const hit = A.filter(w => B.some(x => x === w || (Math.min(x.length, w.length) > 3 && (x.startsWith(w) || w.startsWith(x))))).length;
+  return hit / Math.min(A.length, B.length) >= 0.6;
+}
+const historyFor = pid => S.items.filter(i => i.given_at && i.recipient_id === pid);
+const pastMatch = (pid, title, except) => historyFor(pid).find(h => h.id !== except && similar(h.title, title));
+
+/* occasions, birthdays included */
+function occasionsAll() {
+  const list = S.occasions.map(o => ({ ...o, real: true }));
+  const now = today0();
+  for (const p of S.people) if (p.birthday) {
+    const b = parseD(p.birthday);
+    const d = new Date(now.getFullYear(), b.getMonth(), b.getDate());
+    if (d < now) d.setFullYear(d.getFullYear() + 1);
+    list.push({ id: 'bday:' + p.id, name: t('birthdayOf', { name: p.name }), date: isoD(d), person_id: p.id, bday: true });
+  }
+  return list.sort((a, b) => a.date.localeCompare(b.date));
+}
+const nextOccasion = () => occasionsAll().find(o => daysUntil(o.date) >= 0);
+
+/* ---------------- matching and recommendations ---------------- */
+const itemTags = i => [...new Set([...(i.tags || []).filter(x => TAGS[x]), ...autoTags(i.title)])];
+function matchScore(p, tags, price, title) {
+  const hits = tags.filter(x => p.interests.includes(x));
+  let s = hits.length * 3;
+  if (tags.includes('toys')) s += ['baby', 'kid'].includes(p.age_group) ? 2 : -3;
+  if (price != null && p.budget != null) s += price <= p.budget ? 1 : -2;
+  if (pastMatch(p.id, title)) s -= 6;
+  if (S.items.some(i => !i.given_at && i.recipient_id === p.id && similar(i.title, title))) s -= 4;
+  return { p, s, hits };
+}
+const matchesFor = i => S.people.map(p => matchScore(p, itemTags(i), i.price, i.title)).filter(m => m.s > 0 && m.hits.length).sort((a, b) => b.s - a.s).slice(0, 3);
+
+const AGE = { baby: 'b', kid: 'k', teen: 't', adult: 'a', senior: 's' };
+const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
+function recommend(pid) {
+  const p = P(pid), ss = { winter: 'w', spring: 'p', summer: 'u', autumn: 'f' }[seasonFor()];
+  const known = S.items.filter(i => i.recipient_id === pid).map(i => i.title);
+  const day = isoD(new Date());
+  const all = IDEAS.filter(x => !p.age_group || x.ages.includes(AGE[p.age_group]))
+    .map(x => {
+      const hits = x.tags.filter(tg => p.interests.includes(tg));
+      let s = hits.length * 3 + (x.seasons.includes(ss) ? 1 : 0);
+      if (p.budget != null) s += x.min <= p.budget ? 1 : -3;
+      if (known.some(k => similar(k, x.en) || similar(k, x.fr))) s -= 20;
+      return { x, s, hits, r: hash(x.id + day + pid) };
+    })
+    .filter(o => o.s > -5)
+    .sort((a, b) => b.s - a.s || a.r - b.r);
+  const start = all.length ? S.recOffset % all.length : 0;
+  return [...all.slice(start), ...all.slice(0, start)].slice(0, 6);
+}
+
+/* ---------------- UI plumbing ---------------- */
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 3400);
+}
+const ERRS = ['bad_code', 'not_joined', 'already_claimed', 'not_allowed', 'name_taken', 'name_required', 'ai_limit', 'ai_not_configured', 'ai_refused', 'ai_busy', 'ai_error', 'preview_unavailable', 'bad_settings'];
+function fail(e) {
+  const key = ERRS.find(k => String(e?.message).includes(k));
+  toast(key ? t('err_' + key) : t('err_network'));
+  console.error(e);
+  if (key === 'not_joined') show('join');
+}
+
+function show(screen) {
+  for (const id of ['auth', 'join', 'main']) $('#' + id).hidden = id !== screen;
+  $('#tabs').hidden = screen !== 'main';
+  $('#meBox').hidden = screen !== 'main';
+  if (screen === 'join') { $('#joinPick').hidden = true; $('#joinErr').textContent = ''; $('#joinOut').hidden = api.kind === 'demo'; }
+}
+
+function applyState(st) {
+  Object.assign(S, { me: st.me, people: st.people, items: st.items, occasions: st.occasions, config: st.config || {} });
+}
+async function reload() {
+  const st = await api.state();
+  if (!st) return show('join');
+  applyState(st); show('main'); render();
+}
+async function act(fn, args, okMsg) {
+  try { const r = await api.call(fn, args); await reload(); if (okMsg) toast(okMsg); return r ?? true; }
+  catch (e) { fail(e); try { await reload(); } catch {} return false; }
+}
+
+let dlgSubmit = null;
+function openDialog(title, body, onSubmit, saveLabel) {
+  $('#dlgTitle').textContent = title;
+  $('#dlgBody').innerHTML = body;
+  $('#dlgSave').textContent = saveLabel || t('save');
+  $('#dlgCancel').textContent = t('cancel');
+  dlgSubmit = onSubmit;
+  $('#dlg').showModal();
+  $('#dlgBody').querySelector('input:not([type=checkbox]):not([type=file]),select,textarea')?.focus();
+}
+$('#dlgForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!dlgSubmit) return;
+  const b = $('#dlgSave'); b.disabled = true;
+  try { if ((await dlgSubmit()) !== false) $('#dlg').close(); } finally { b.disabled = false; }
+});
+$('#dlgCancel').addEventListener('click', () => $('#dlg').close());
+$('#dlg').addEventListener('close', () => { S.photo = null; dlgSubmit = null; });
+
+const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
+const tagToggles = (name, selected) => `<div class="toggles">${Object.keys(TAGS).map(id =>
+  `<label class="tog"><input type="checkbox" name="${name}" value="${id}"${selected.includes(id) ? ' checked' : ''}><span>${esc(tagLabel(id, getLang()))}</span></label>`).join('')}</div>`;
+const checked = name => [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(x => x.value);
+const peopleOpts = (sel, extra = []) => opts([...extra, ...S.people.map(p => [p.id, p.id === S.me ? t('meName', { name: p.name }) : p.name])], sel);
+
+/* ---------------- header and tabs ---------------- */
+function renderHeader() {
+  $('#familyTitle').textContent = t('title', { family: C.familyName || t('ourFamily') });
+  document.title = $('#familyTitle').textContent;
+  const o = S.me && nextOccasion();
+  const n = o ? daysUntil(o.date) : null;
+  $('#countdown').textContent = !o ? t('tagline') : n === 0 ? t('today', { name: o.name }) : n === 1 ? t('tomorrow', { name: o.name }) : t('daysUntil', { n, name: o.name });
+  $('#meName').textContent = nameOf(S.me);
+  $('#signOut').textContent = api.kind === 'demo' ? t('switchPerson') : t('signOut');
+  $('#langBtn').textContent = getLang() === 'fr' ? 'EN' : 'FR';
+  $('#langBtn').setAttribute('aria-label', t('switchLang'));
+  $('#seasonSel').innerHTML = opts([['auto', t('season_auto')], ...Object.keys(THEMES).map(k => [k, t('season_' + k)])], themeChoice());
+  $('#seasonSel').setAttribute('aria-label', t('seasonLabel'));
+}
+
+function renderTabs() {
+  const others = S.people.filter(p => p.id !== S.me);
+  const toBuy = S.items.filter(i => !i.given_at && !i.archived && (i.claimed_by_id === S.me || myShare(i)) && !i.purchased).length;
+  const pool = S.items.filter(i => !i.recipient_id && !i.given_at).length;
+  const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', t('family')]];
+  $('#tabs').innerHTML = tabs.map(([id, label, c]) =>
+    `<button type="button" data-view="${esc(id)}" aria-current="${id === S.view}">${esc(label)}${c ? `<span class="count">${c}</span>` : ''}</button>`).join('');
+}
+
+function render() {
+  if (!P(S.view) && !SPECIAL.includes(S.view)) S.view = S.me;
+  store.set('view', S.view);
+  renderHeader();
+  renderTabs();
+  const v = S.view;
+  $('#view').innerHTML = v === 'pool' ? viewPool() : v === 'shopping' ? viewShopping() : v === 'history' ? viewHistory() : v === 'family' ? viewFamily() : viewPerson(v);
+  if (P(v)) { renderList(); renderRecs(); }
+}
+
+/* ---------------- gift card ---------------- */
+function card(i, extra = '') {
+  const id = esc(i.id), forMe = i.recipient_id === S.me, own = i.added_by_id === S.me;
+  const title = i.url && /^https?:\/\//i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title);
+  const occ = i.occasion_id && S.occasions.find(o => o.id === i.occasion_id);
+  const past = i.recipient_id && !i.given_at && pastMatch(i.recipient_id, i.title, i.id);
+  const tags = [
+    `<span class="tag p${i.priority}">${t('prio' + i.priority)}</span>`,
+    i.recipient_id && i.added_by_id !== i.recipient_id ? `<span class="tag line">${t('ideaFrom', { name: own ? t('you') : esc(nameOf(i.added_by_id)) })}</span>` : '',
+    !i.recipient_id ? `<span class="tag line">${t('openIdeaBy', { name: own ? t('you') : esc(nameOf(i.added_by_id)) })}</span>` : '',
+    i.archived ? `<span class="tag gone">${t('removed')}</span>` : '',
+    occ ? `<span class="tag line">${esc(occ.name)}</span>` : '',
+    (i.tags || []).includes('birthday') ? `<span class="tag line">${t('birthday')}</span>` : '',
+    i.shop ? `<span class="tag shop">${esc(shopName(i.shop))}${i.city ? ' · ' + esc(i.city) : ''}</span>` : i.city ? `<span class="tag shop">${esc(i.city)}</span>` : ''
+  ].join('');
+
+  let group = '';
+  if (i.contributions.length && !forMe) {
+    const r = raised(i), pct = i.price ? Math.min(100, Math.round(r / i.price * 100)) : 100;
+    group = `<div class="group-gift"><div class="bar"><span style="width:${pct}%"></span></div>
+      <p>${i.price ? t('raisedOf', { r: money(r), p: money(i.price) }) : t('raised', { r: money(r) })} · ${i.contributions.map(c => esc(c.person_id === S.me ? t('you') : nameOf(c.person_id)) + ' ' + esc(money(c.amount))).join(', ')}</p></div>`;
+  }
+
+  let status = '', btns = '';
+  if (i.recipient_id && !forMe && !i.given_at) {
+    const share = myShare(i);
+    const doneBtns = i.archived ? '' : `<label class="check"><input type="checkbox" data-act="bought" data-id="${id}"${i.purchased ? ' checked' : ''}> ${t('bought')}</label>
+      <button type="button" class="btn ghost small" data-act="given" data-id="${id}">${t('markGiven')}</button>`;
+    if (i.claimed_by_id === S.me) {
+      status = `<span class="status mine">${i.archived ? t('youHadClaimed') : t('youGet')}</span>`;
+      btns = doneBtns + `<button type="button" class="link" data-act="unclaim" data-id="${id}">${i.archived ? t('dismiss') : t('unclaim')}</button>`;
+    } else if (i.claimed_by_id) {
+      status = `<span class="status">${t('xGets', { name: esc(nameOf(i.claimed_by_id)) })}${i.purchased ? ' · ' + t('boughtLower') : ''}</span>`;
+    } else if (i.contributions.length) {
+      if (share) {
+        status = `<span class="status mine">${t('youChipped', { a: money(share.amount) })}</span>`;
+        btns = (i.archived ? `<button type="button" class="link" data-act="unchip" data-id="${id}">${t('dismiss')}</button>`
+          : doneBtns + `<button type="button" class="link" data-act="chip" data-id="${id}">${t('changeShare')}</button>`);
+      } else if (!i.archived) {
+        status = `<span class="status">${t('groupGift')}</span>`;
+        btns = `<button type="button" class="btn small" data-act="chip" data-id="${id}">${t('chipIn')}</button>`;
+      }
+    } else if (!i.archived) {
+      btns = `<button type="button" class="btn small" data-act="claim" data-id="${id}">${t('illGet')}</button>
+        <button type="button" class="btn ghost small" data-act="chip" data-id="${id}">${t('chipIn')}</button>`;
+    }
+  }
+  if (own && !i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="edit" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="del" data-id="${id}">${t('remove')}</button>`;
+
+  const links = !i.given_at && !i.archived ? searchLinks(i.title, platforms(), i.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
+  const where = links.length ? `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(l =>
+    `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : '';
+
+  const cls = ['card', i.claimed_by_id && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
+  return `<article class="${cls}">
+    ${safeImg(i.image_url) ? `<img class="photo" src="${esc(i.image_url)}" alt="" loading="lazy">` : ''}
+    <div class="body">
+      <h3>${title}</h3>
+      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}</div>
+      ${past ? `<p class="warn">${t('givenBefore', { title: esc(past.title), year: parseD(past.given_at).getFullYear() })}</p>` : ''}
+      ${i.notes ? `<p class="notes">${esc(i.notes)}</p>` : ''}
+      ${group}${where}${extra}
+      ${status || btns ? `<div class="foot">${status}${btns}</div>` : ''}
+    </div>
+  </article>`;
+}
+
+/* ---------------- person view ---------------- */
+function profileChips(p) {
+  const l = getLang();
+  const chips = [
+    p.city && `<span class="chip">${t('livesIn', { city: esc(p.city) })}</span>`,
+    p.age_group && `<span class="chip">${t('age_' + p.age_group)}</span>`,
+    p.birthday && `<span class="chip">${t('bornOn', { date: esc(parseD(p.birthday).toLocaleDateString(locale(), { day: 'numeric', month: 'long' })) })}</span>`,
+    ...p.interests.map(x => `<span class="chip int">${esc(tagLabel(x, l))}</span>`),
+    p.sizes && `<span class="chip">${t('sizes')}: ${esc(p.sizes)}</span>`,
+    p.dislikes && `<span class="chip no">${t('notFor')}: ${esc(p.dislikes)}</span>`,
+    p.budget != null && `<span class="chip">${t('budgetAbout', { b: money(p.budget) })}</span>`
+  ].filter(Boolean).join('');
+  return chips || `<span class="note">${t('emptyProfile')}</span>`;
+}
+
+function viewPerson(pid) {
+  const p = P(pid), mine = pid === S.me, f = S.f;
+  const occOpts = [['', t('allOccasions')], ...S.occasions.map(o => [o.id, o.name]), ['__bday', t('birthday')]];
+  const shopOpts = [['', t('allShops')], ...platforms().map(x => [x, shopName(x)])];
+  const cityOpts = [['', t('allCities')], ...cities().map(c => [c, c])];
+  return `
+  <div class="listHead">
+    <div>
+      <h2>${mine ? t('yourList') : t('listOf', { name: esc(p.name) })}</h2>
+      <p class="note">${mine ? t('noteMine') : p.linked ? t('noteOther', { name: esc(p.name) }) : t('noteManaged', { name: esc(p.name) })}</p>
+    </div>
+    <button type="button" class="btn" data-act="add" data-for="${esc(pid)}">${t('addIdea')}</button>
+  </div>
+  <div class="profile">${profileChips(p)}${canManage(pid) ? `<button type="button" class="link" data-act="profile" data-id="${esc(pid)}">${t('editProfile')}</button>` : ''}</div>
+  <div class="tools">
+    <input id="q" type="search" placeholder="${t('search')}" aria-label="${t('search')}" value="${esc(f.q)}">
+    <select id="sort" aria-label="${t('sortLabel')}">${opts([['priority', t('sortPrio')], ['new', t('sortNew')], ['cheap', t('sortCheap')], ['dear', t('sortDear')]], f.sort)}</select>
+    <select id="occ" aria-label="${t('occasion')}">${opts(occOpts, f.occ)}</select>
+    <select id="shop" aria-label="${t('whereToBuy')}">${opts(shopOpts, f.shop)}</select>
+    <select id="city" aria-label="${t('city')}">${opts(cityOpts, f.city)}</select>
+    ${mine ? '' : `<label class="check"><input id="avail" type="checkbox"${f.avail ? ' checked' : ''}> ${t('notTaken')}</label>`}
+  </div>
+  <div id="list" class="grid"></div>
+  <section class="recs">
+    <div class="recHead">
+      <div><h2>${mine ? t('ideasForMe') : t('ideasFor', { name: esc(p.name) })}</h2>
+      <p class="note">${p.interests.length ? t('recNote') : t('recNoteEmpty', { name: esc(p.name) })}</p></div>
+      <div class="row">
+        <button type="button" class="btn ghost" data-act="moreRecs">${t('moreIdeas')}</button>
+        ${api.features.ai ? `<button type="button" class="btn" data-act="ai" data-id="${esc(pid)}">${t('askAi')}</button>` : ''}
+      </div>
+    </div>
+    <div id="aiRecs"></div>
+    <div id="recs" class="grid"></div>
+  </section>`;
+}
+
+function renderList() {
+  const pid = S.view, f = S.f, q = fold(f.q.trim());
+  let rows = S.items.filter(i => i.recipient_id === pid && !i.given_at && !i.archived);
+  if (q) rows = rows.filter(i => fold(i.title + ' ' + (i.notes || '')).includes(q));
+  if (f.occ === '__bday') rows = rows.filter(i => (i.tags || []).includes('birthday'));
+  else if (f.occ) rows = rows.filter(i => i.occasion_id === f.occ);
+  if (f.shop) rows = rows.filter(i => i.shop === f.shop);
+  if (f.city) rows = rows.filter(i => fold(i.city) === fold(f.city));
+  if (f.avail && pid !== S.me) rows = rows.filter(i => !i.claimed_by_id && !i.contributions.length);
+  const by = {
+    priority: (a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at),
+    new: (a, b) => b.created_at.localeCompare(a.created_at),
+    cheap: (a, b) => (a.price ?? 1e9) - (b.price ?? 1e9),
+    dear: (a, b) => (b.price ?? -1) - (a.price ?? -1)
+  }[f.sort] || (() => 0);
+  rows.sort(by);
+  const any = S.items.some(i => i.recipient_id === pid && !i.given_at && !i.archived);
+  const name = esc(nameOf(pid));
+  $('#list').innerHTML = rows.map(i => card(i)).join('') || `<div class="empty">${mascot(season())}
+    <h3>${any ? t('noMatch') : pid === S.me ? t('emptyMine') : t('emptyOther', { name })}</h3>
+    <p>${any ? t('noMatchHint') : pid === S.me ? t('emptyMineHint') : t('emptyOtherHint', { name })}</p></div>`;
+}
+
+function renderRecs() {
+  const pid = S.view, l = getLang();
+  $('#recs').innerHTML = recommend(pid).map(({ x, hits }) => {
+    const title = x[l];
+    const links = searchLinks(title, platforms(), P(pid).city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c }));
+    return `<article class="card idea">
+      <div class="body">
+        <h3>${esc(title)}</h3>
+        <div class="meta"><span class="price">${esc(money(x.min))} – ${esc(money(x.max))}</span>${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
+        <details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>
+        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button></div>
+      </div></article>`;
+  }).join('');
+  renderAi();
+}
+
+function renderAi() {
+  const box = $('#aiRecs'); if (!box) return;
+  const st = S.ai[S.view];
+  if (!st) { box.innerHTML = ''; return; }
+  if (st.loading) { box.innerHTML = `<p class="note loading">${t('aiThinking')}</p>`; return; }
+  const city = P(S.view).city || shopCity();
+  box.innerHTML = `<h3 class="sub">${t('aiTitle')}</h3><div class="grid">${st.ideas.map(x => {
+    const links = (x.platforms || []).filter(id => platform(id) && !platform(id).local)
+      .map(id => ({ name: platform(id).name, href: platform(id).url(encodeURIComponent(x.title), undefined) }));
+    if (city && x.local_query) links.push({ name: t('shopsIn', { city }), href: mapsLink(x.local_query, city), local: true });
+    return `<article class="card idea ai"><div class="body">
+      <h3>${esc(x.title)}</h3>
+      <div class="meta"><span class="price">${esc(money(x.price_min))} – ${esc(money(x.price_max))}</span><span class="tag line">${t('aiTag')}</span></div>
+      <p class="notes">${esc(x.why)}</p>
+      <details class="where" open><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>
+      <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(x.title)}" data-price="${esc(x.price_min)}" data-tags="">${t('addThis')}</button></div>
+    </div></article>`;
+  }).join('')}</div>`;
+}
+
+async function askAi(pid) {
+  S.ai[pid] = { loading: true }; renderAi();
+  try {
+    const o = nextOccasion();
+    const r = await api.recommend({ person_id: pid, lang: getLang(), city: P(pid).city || shopCity(), occasion: o?.name || null });
+    S.ai[pid] = { ideas: r.ideas || [] };
+  } catch (e) { delete S.ai[pid]; fail(e); }
+  if (S.view === pid) renderAi();
+}
+
+/* ---------------- open ideas (pool) ---------------- */
+function viewPool() {
+  const rows = S.items.filter(i => !i.recipient_id && !i.given_at);
+  const cards = rows.map(i => {
+    const m = matchesFor(i);
+    const l = getLang();
+    const block = `<div class="matches"><p class="mlabel">${m.length ? t('bestMatches') : t('noMatchYet')}</p>${m.map(({ p, hits }) =>
+      `<div class="match"><span><b>${esc(p.id === S.me ? t('you') : p.name)}</b>${hits.length ? ' · ' + hits.map(h => esc(tagLabel(h, l))).join(', ') : ''}</span>
+       <button type="button" class="btn small" data-act="assign" data-id="${esc(i.id)}" data-p="${esc(p.id)}">${p.id === S.me ? t('keepForMe') : t('giveTo', { name: esc(p.name) })}</button></div>`).join('')}
+      <label class="assignAny">${t('orGiveTo')} <select data-act="assignSel" data-id="${esc(i.id)}"><option value="">…</option>${S.people.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label></div>`;
+    return card(i, block);
+  }).join('');
+  return `
+  <div class="listHead"><div><h2>${t('openIdeas')}</h2><p class="note">${t('poolNote')}</p></div>
+    <button type="button" class="btn" data-act="add" data-for="">${t('addOpenIdea')}</button></div>
+  <div class="grid">${cards || `<div class="empty">${mascot(season())}<h3>${t('poolEmpty')}</h3><p>${t('poolEmptyHint')}</p></div>`}</div>`;
+}
+
+/* ---------------- shopping ---------------- */
+function viewShopping() {
+  const rows = S.items.filter(i => !i.given_at && (i.claimed_by_id === S.me || myShare(i)));
+  const live = rows.filter(i => !i.archived);
+  const cost = i => (myShare(i) ? +myShare(i).amount : +(i.price || 0));
+  const total = live.reduce((s, i) => s + cost(i), 0);
+  const spent = live.filter(i => i.purchased).reduce((s, i) => s + cost(i), 0);
+  const groups = [...new Set(rows.map(i => i.recipient_id))].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  return `
+  <div class="listHead"><div><h2>${t('myShopping')}</h2><p class="note">${t('shoppingNote')}</p></div></div>
+  ${rows.length ? `<div class="summary">
+    <span><b>${live.length}</b>${t('giftsToGive')}</span><span><b>${live.filter(i => i.purchased).length}</b>${t('boughtLower')}</span>
+    <span><b>${esc(money(total) || '–')}</b>${t('planned')}</span><span><b>${esc(money(total - spent) || '–')}</b>${t('leftToSpend')}</span></div>` : ''}
+  <div class="grid">${groups.map(g => `<h3 class="group">${t('forName', { name: esc(nameOf(g)) })}</h3>` + rows.filter(i => i.recipient_id === g).map(i => card(i)).join('')).join('')
+    || `<div class="empty">${mascot(season())}<h3>${t('shoppingEmpty')}</h3><p>${t('shoppingEmptyHint')}</p></div>`}</div>`;
+}
+
+/* ---------------- history ---------------- */
+function viewHistory() {
+  let rows = S.items.filter(i => i.given_at);
+  if (S.histPerson) rows = rows.filter(i => i.recipient_id === S.histPerson);
+  rows.sort((a, b) => b.given_at.localeCompare(a.given_at));
+  const years = [...new Set(rows.map(i => parseD(i.given_at).getFullYear()))];
+  return `
+  <div class="listHead"><div><h2>${t('history')}</h2><p class="note">${t('historyNote')}</p></div>
+    <button type="button" class="btn" data-act="addHistory">${t('addPast')}</button></div>
+  <div class="tools"><select id="histPerson" aria-label="${t('forWhom')}">${opts([['', t('everyone')], ...S.people.map(p => [p.id, p.name])], S.histPerson)}</select></div>
+  ${years.map(y => `<h3 class="year">${y}</h3><ul class="hist">${rows.filter(i => parseD(i.given_at).getFullYear() === y).map(i => `
+    <li><span class="what">${esc(i.title)}</span>
+      <span class="who">${t('fromTo', { from: esc(i.given_by_id === S.me ? t('you') : nameOf(i.given_by_id)), to: esc(i.recipient_id === S.me ? t('youLower') : nameOf(i.recipient_id)) })}</span>
+      <span class="when">${esc(fmtDate(i.given_at))}</span>
+      ${i.added_by_id === S.me || i.given_by_id === S.me ? `<button type="button" class="link" data-act="del" data-id="${esc(i.id)}">${t('remove')}</button>` : ''}</li>`).join('')}</ul>`).join('')
+    || `<div class="empty">${mascot(season())}<h3>${t('historyEmpty')}</h3><p>${t('historyEmptyHint')}</p></div>`}`;
+}
+
+/* ---------------- family settings ---------------- */
+function viewFamily() {
+  const occ = occasionsAll();
+  const sel = new Set(platforms());
+  return `
+  <div class="listHead"><div><h2>${t('family')}</h2><p class="note">${t('familyNote')}</p></div></div>
+  <div class="panels">
+    <section class="box">
+      <div class="boxHead"><h3>${t('occasions')}</h3><button type="button" class="btn small" data-act="addOcc">${t('addOccasion')}</button></div>
+      <ul class="rows">${occ.map(o => {
+        const n = daysUntil(o.date);
+        return `<li><span><b>${esc(o.name)}</b><br><small>${esc(fmtDate(o.date))} · ${n < 0 ? t('past') : n === 0 ? t('todayShort') : t('inDays', { n })}${o.person_id && !o.bday ? ' · ' + esc(nameOf(o.person_id)) : ''}</small></span>
+          ${o.real ? `<span><button type="button" class="link" data-act="editOcc" data-id="${esc(o.id)}">${t('edit')}</button><button type="button" class="link" data-act="delOcc" data-id="${esc(o.id)}">${t('remove')}</button></span>` : `<small class="note">${t('fromProfile')}</small>`}</li>`;
+      }).join('') || `<li class="note">${t('noOccasions')}</li>`}</ul>
+    </section>
+    <section class="box">
+      <div class="boxHead"><h3>${t('members')}</h3><button type="button" class="btn small" data-act="addMember">${t('addMember')}</button></div>
+      <ul class="rows">${S.people.map(p => `<li><span><b>${esc(p.name)}</b>${p.id === S.me ? ` (${t('you')})` : ''}<br><small>${p.linked ? t('hasAccount') : t('managed')}${p.city ? ' · ' + esc(p.city) : ''}</small></span>
+        ${canManage(p.id) ? `<button type="button" class="link" data-act="profile" data-id="${esc(p.id)}">${t('editProfile')}</button>` : ''}</li>`).join('')}</ul>
+    </section>
+    <section class="box wide">
+      <h3>${t('whereWeShop')}</h3><p class="note">${t('whereNote')}</p>
+      <div class="toggles">${PLATFORMS.map(x => `<label class="tog"><input type="checkbox" name="plat" value="${x.id}"${sel.has(x.id) ? ' checked' : ''}><span>${esc(x.local ? t('localShops') : x.name)}</span></label>`).join('')}</div>
+      <h4>${t('cities')}</h4>
+      <div class="toggles" id="cityChips">${cities().map(c => `<span class="tog on">${esc(c)}<button type="button" class="x" data-act="delCity" data-c="${esc(c)}" aria-label="${t('remove')} ${esc(c)}">×</button></span>`).join('')}</div>
+      <div class="row"><input id="newCity" placeholder="${t('cityPh')}" maxlength="60"><button type="button" class="btn ghost" data-act="addCity">${t('addCity')}</button></div>
+      <div class="row"><button type="button" class="btn" data-act="saveShops">${t('saveShops')}</button></div>
+    </section>
+    <section class="box">
+      <h3>${t('thisDevice')}</h3>
+      <label>${t('language')} <select id="langSel">${opts([['en', 'English'], ['fr', 'Français']], getLang())}</select></label>
+      <label>${t('seasonLabel')} <select id="themeSel">${opts([['auto', t('season_auto')], ...Object.keys(THEMES).map(k => [k, t('season_' + k)])], themeChoice())}</select></label>
+      <label>${t('myShopCity')} <select id="shopCitySel">${opts([['', t('fromMyProfile')], ...cities().map(c => [c, c])], S.shopCity)}</select></label>
+      ${api.kind === 'demo' ? `<button type="button" class="link" data-act="resetDemo">${t('resetDemo')}</button>` : ''}
+    </section>
+  </div>`;
+}
+
+/* ---------------- dialogs ---------------- */
+function itemDialog(item, preset = {}) {
+  const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: '', city: '', occasion_id: '' };
+  const enabled = platforms();
+  const isOther = it.shop && !platform(it.shop);
+  const occVal = (it.tags || []).includes('birthday') ? '__bday' : it.occasion_id || '';
+  S.photo = { url: it.image_url || null, blob: null };
+  let touchedTags = !!item || !!(preset.tags && preset.tags.length);
+  openDialog(item ? t('editIdea') : t('addIdea'), `
+    <label>${t('forWhom')} <select id="fFor">${peopleOpts(it.recipient_id || '', [['', t('openIdeaAnyone')]])}</select></label>
+    <p id="fHint" class="note"></p>
+    <label>${t('whatIsIt')} <input id="fTitle" maxlength="120" required value="${esc(it.title)}" placeholder="${t('titlePh')}"></label>
+    <p id="fDup" class="warn" hidden></p>
+    <label>${t('link')}<span class="inline"><input id="fUrl" type="url" inputmode="url" value="${esc(it.url || '')}" placeholder="https://..."><button type="button" id="fFill" class="btn ghost small">${t('fillFromLink')}</button></span></label>
+    <div class="photoRow"><img id="fImg" alt="" hidden><label class="btn ghost small filebtn">${t('addPhoto')}<input id="fPhoto" type="file" accept="image/*"></label><button type="button" id="fImgDel" class="link" hidden>${t('removePhoto')}</button></div>
+    <div class="two">
+      <label>${t('price')} <input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${it.price ?? ''}"></label>
+      <label>${t('howMuch')} <select id="fPrio">${opts([['1', t('prio1')], ['2', t('prio2')], ['3', t('prio3')]], String(it.priority))}</select></label>
+    </div>
+    <div class="two">
+      <label>${t('occasion')} <select id="fOcc">${opts([['', t('anyTime')], ...S.occasions.map(o => [o.id, o.name]), ['__bday', t('birthday')]], occVal)}</select></label>
+      <label>${t('whereToBuy')} <select id="fShop">${opts([['', t('anywhere')], ...enabled.map(x => [x, shopName(x)]), ['__other', t('otherShop')]], isOther ? '__other' : it.shop || '')}</select></label>
+    </div>
+    <div class="two">
+      <label id="fShopNameL"${isOther ? '' : ' hidden'}>${t('shopName')} <input id="fShopName" maxlength="60" value="${esc(isOther ? it.shop : '')}"></label>
+      <label>${t('city')} <input id="fCity" maxlength="60" list="cityList" value="${esc(it.city || '')}" placeholder="${t('cityPh')}"></label>
+    </div>
+    <datalist id="cityList">${cities().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    <fieldset><legend>${t('interestsLabel')}</legend>${tagToggles('ftag', (it.tags || []).filter(x => TAGS[x]))}</fieldset>
+    <label>${t('notes')} <textarea id="fNotes" maxlength="500" rows="3" placeholder="${t('notesPh')}">${esc(it.notes || '')}</textarea></label>`,
+  async () => {
+    const recipient = $('#fFor').value || null;
+    let image = S.photo?.url || null;
+    try { if (S.photo?.blob) image = await api.uploadPhoto(S.photo.blob); }
+    catch (e) { fail(e); return false; }
+    const occ = $('#fOcc').value;
+    const shopSel = $('#fShop').value;
+    const tags = checked('ftag');
+    if (occ === '__bday') tags.push('birthday');
+    const args = {
+      p_id: item?.id || null, p_recipient: recipient, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
+      p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_priority: +$('#fPrio').value,
+      p_tags: tags, p_shop: shopSel === '__other' ? $('#fShopName').value : shopSel || null, p_city: $('#fCity').value,
+      p_occasion: occ && occ !== '__bday' ? occ : null
+    };
+    return (await act('save_item', args, item ? t('saved') : t('added'))) !== false;
+  });
+
+  const showImg = () => {
+    const u = S.photo?.url;
+    $('#fImg').hidden = !u; $('#fImgDel').hidden = !u;
+    if (u) $('#fImg').src = u;
+  };
+  const hint = () => {
+    const r = $('#fFor').value;
+    $('#fHint').textContent = !r ? t('hintPool') : r === S.me ? t('hintMine') : t('hintSecret', { name: nameOf(r) });
+  };
+  const dup = () => {
+    const r = $('#fFor').value, title = $('#fTitle').value.trim();
+    const past = r && title.length > 2 && pastMatch(r, title, item?.id);
+    const onList = r && title.length > 2 && S.items.find(i => i.id !== item?.id && !i.given_at && i.recipient_id === r && similar(i.title, title));
+    const el = $('#fDup');
+    el.hidden = !(past || onList);
+    el.textContent = past ? t('dupPast', { name: nameOf(r), title: past.title, year: parseD(past.given_at).getFullYear() })
+      : onList ? t('dupList', { title: onList.title }) : '';
+  };
+  const autoTag = () => {
+    if (touchedTags) return;
+    const guess = autoTags($('#fTitle').value);
+    document.querySelectorAll('input[name="ftag"]').forEach(x => { x.checked = guess.includes(x.value); });
+  };
+  showImg(); hint(); dup();
+  $('#fFor').addEventListener('change', () => { hint(); dup(); });
+  $('#fTitle').addEventListener('input', () => { dup(); autoTag(); });
+  document.querySelectorAll('input[name="ftag"]').forEach(x => x.addEventListener('change', () => { touchedTags = true; }));
+  $('#fShop').addEventListener('change', () => { $('#fShopNameL').hidden = $('#fShop').value !== '__other'; });
+  $('#fFill').addEventListener('click', () => fillFromLink(showImg, dup, autoTag));
+  $('#fUrl').addEventListener('change', () => { if (!$('#fTitle').value.trim()) fillFromLink(showImg, dup, autoTag); });
+  $('#fImgDel').addEventListener('click', () => { S.photo = { url: null, blob: null }; $('#fPhoto').value = ''; showImg(); });
+  $('#fPhoto').addEventListener('change', async () => {
+    const file = $('#fPhoto').files[0]; if (!file) return;
+    try {
+      const blob = await shrink(file, api.kind === 'demo' ? 480 : 1000);
+      S.photo = { blob, url: URL.createObjectURL(blob) };
+      showImg();
+    } catch (e) { toast(t('err_photo')); console.error(e); }
+  });
+}
+
+async function shrink(file, max) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return await new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('photo'))), 'image/jpeg', 0.82));
+}
+
+const HOSTS = { amazon: 'amazon', etsy: 'etsy', fnac: 'fnac', vinted: 'vinted', decathlon: 'decathlon', leboncoin: 'leboncoin', ebay: 'ebay', ikea: 'ikea', zalando: 'zalando', cultura: 'cultura', natureetdecouvertes: 'natdec', elcorteingles: 'elcorteingles' };
+function titleFromUrl(u) {
+  try {
+    const segs = new URL(u).pathname.split('/').filter(Boolean).map(s => decodeURIComponent(s).replace(/\.[a-z]{2,5}$/i, ''));
+    const best = segs.filter(s => /[a-z].*[-_+ ].*[a-z]/i.test(s)).sort((a, b) => b.length - a.length)[0] || '';
+    const w = best.replace(/[-_+]+/g, ' ').split(' ').filter(x => !(/\d/.test(x) && x.length > 5)).join(' ').trim();
+    return w ? w[0].toUpperCase() + w.slice(1, 120) : '';
+  } catch { return ''; }
+}
+async function fillFromLink(showImg, dup, autoTag) {
+  const url = normUrl($('#fUrl').value);
+  if (!url) return;
+  $('#fUrl').value = url;
+  let info = null;
+  if (api.features.preview) {
+    $('#fFill').disabled = true;
+    try { info = await api.linkPreview(url); if (info?.error) info = null; } catch { info = null; }
+    $('#fFill').disabled = false;
+  }
+  const guess = titleFromUrl(url);
+  const title = info?.title || guess;
+  if (title && !$('#fTitle').value.trim()) $('#fTitle').value = title;
+  if (info?.price && !$('#fPrice').value) $('#fPrice').value = info.price;
+  if (info?.image && !S.photo?.url) { S.photo = { url: info.image, blob: null }; showImg(); }
+  try {
+    const host = new URL(url).hostname;
+    const key = Object.keys(HOSTS).find(k => host.includes(k));
+    if (key && !$('#fShop').value && platforms().includes(HOSTS[key])) $('#fShop').value = HOSTS[key];
+  } catch {}
+  dup(); autoTag();
+  toast(info ? t('filled') : title ? t('filledGuess') : t('couldNotRead'));
+}
+
+function profileDialog(pid) {
+  const p = P(pid);
+  openDialog(pid === S.me ? t('myProfile') : t('profileOf', { name: p.name }), `
+    <label>${t('name')} <input id="pName" maxlength="40" required value="${esc(p.name)}"></label>
+    <div class="two">
+      <label>${t('birthdayLabel')} <input id="pBday" type="date" value="${esc(p.birthday || '')}"></label>
+      <label>${t('ageGroup')} <select id="pAge">${opts([['', '–'], ...['baby', 'kid', 'teen', 'adult', 'senior'].map(a => [a, t('age_' + a)])], p.age_group || '')}</select></label>
+    </div>
+    <div class="two">
+      <label>${t('city')} <input id="pCity" maxlength="60" list="pCities" value="${esc(p.city || '')}" placeholder="${t('cityPh')}"></label>
+      <label>${t('budget')} <input id="pBudget" type="number" min="0" step="1" value="${p.budget ?? ''}"></label>
+    </div>
+    <datalist id="pCities">${cities().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    <fieldset><legend>${t('interestsLabel')}</legend>${tagToggles('ptag', p.interests)}</fieldset>
+    <label>${t('sizes')} <input id="pSizes" maxlength="200" value="${esc(p.sizes || '')}" placeholder="${t('sizesPh')}"></label>
+    <label>${t('dislikes')} <input id="pDislikes" maxlength="300" value="${esc(p.dislikes || '')}" placeholder="${t('dislikesPh')}"></label>`,
+  async () => (await act('save_profile', {
+    p_person: pid, p_name: $('#pName').value, p_birthday: $('#pBday').value || null, p_city: $('#pCity').value,
+    p_age_group: $('#pAge').value, p_interests: checked('ptag'), p_sizes: $('#pSizes').value, p_dislikes: $('#pDislikes').value,
+    p_budget: num($('#pBudget').value)
+  }, t('saved'))) !== false);
+}
+
+function chipDialog(i) {
+  const share = myShare(i);
+  const left = i.price ? Math.max(0, i.price - raised(i) + (share ? +share.amount : 0)) : null;
+  const others = i.contributions.filter(c => c.person_id !== S.me).length;
+  const suggest = share ? share.amount : left != null ? Math.ceil(left / Math.max(1, Math.min(3, S.people.length - 2 - others))) : '';
+  openDialog(t('chipInFor', { title: i.title }), `
+    <p class="note">${i.price ? t('raisedOf', { r: money(raised(i)), p: money(i.price) }) : t('raised', { r: money(raised(i)) })}. ${t('chipNote', { name: esc(nameOf(i.recipient_id)) })}</p>
+    <label>${t('myShare')} <input id="cAmount" type="number" min="0" step="1" required value="${suggest}"></label>
+    ${share ? `<p class="note">${t('chipZero')}</p>` : ''}`,
+  async () => (await act('contribute', { p_id: i.id, p_amount: num($('#cAmount').value) }, t('chipped'))) !== false, t('chipIn'));
+}
+
+function historyDialog() {
+  openDialog(t('addPast'), `
+    <label>${t('forWhom')} <select id="hFor" required>${peopleOpts(S.histPerson || '')}</select></label>
+    <label>${t('whatWasIt')} <input id="hTitle" maxlength="120" required></label>
+    <div class="two">
+      <label>${t('when')} <input id="hDate" type="date" required value="${isoD(new Date())}"></label>
+      <label>${t('fromWhom')} <select id="hFrom">${peopleOpts(S.me)}</select></label>
+    </div>
+    <label>${t('notes')} <input id="hNotes" maxlength="500"></label>`,
+  async () => (await act('add_history', { p_recipient: $('#hFor').value, p_title: $('#hTitle').value, p_given_at: $('#hDate').value, p_giver: $('#hFrom').value, p_notes: $('#hNotes').value }, t('added'))) !== false);
+}
+
+function occasionDialog(o) {
+  openDialog(o ? t('editOccasion') : t('addOccasion'), `
+    <label>${t('name')} <input id="oName" maxlength="60" required value="${esc(o?.name || '')}" placeholder="${t('occasionPh')}"></label>
+    <div class="two">
+      <label>${t('date')} <input id="oDate" type="date" required value="${esc(o?.date || '')}"></label>
+      <label>${t('forWhom')} <select id="oFor">${peopleOpts(o?.person_id || '', [['', t('everyone')]])}</select></label>
+    </div>`,
+  async () => (await act('save_occasion', { p_id: o?.id || null, p_name: $('#oName').value, p_date: $('#oDate').value, p_person: $('#oFor').value || null }, t('saved'))) !== false);
+}
+
+function memberDialog() {
+  openDialog(t('addMember'), `<p class="note">${t('addMemberNote')}</p>
+    <label>${t('name')} <input id="mName" maxlength="40" required></label>`,
+  async () => (await act('add_member', { p_name: $('#mName').value }, t('added'))) !== false, t('add'));
+}
+
+/* ---------------- events ---------------- */
+const confirmTwice = (b, label, fn) => {
+  if (b.dataset.sure) return fn();
+  b.dataset.sure = 1; const old = b.textContent; b.textContent = label;
+  setTimeout(() => { delete b.dataset.sure; b.textContent = old; }, 3500);
+};
+
+$('#view').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b || b.tagName === 'SELECT' || b.dataset.act === 'bought') return;
+  const id = b.dataset.id, it = S.items.find(i => i.id === id);
+  switch (b.dataset.act) {
+    case 'add': return itemDialog(null, { recipient: b.dataset.for || '' });
+    case 'edit': return it && itemDialog(it);
+    case 'del': return confirmTwice(b, t('sure'), () => act('delete_item', { p_id: id }, t('removedToast')));
+    case 'claim': return act('claim', { p_id: id, p_claim: true }, t('claimed'));
+    case 'unclaim': return act('claim', { p_id: id, p_claim: false });
+    case 'chip': return it && chipDialog(it);
+    case 'unchip': return act('contribute', { p_id: id, p_amount: null });
+    case 'given': return confirmTwice(b, t('sureGiven'), () => act('mark_given', { p_id: id, p_date: isoD(new Date()) }, t('givenToast')));
+    case 'assign': return act('assign', { p_id: id, p_recipient: b.dataset.p }, t('assigned', { name: nameOf(b.dataset.p) }));
+    case 'profile': return profileDialog(id);
+    case 'moreRecs': S.recOffset += 6; return renderRecs();
+    case 'ai': return askAi(id);
+    case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
+    case 'addHistory': return historyDialog();
+    case 'addOcc': return occasionDialog();
+    case 'editOcc': return occasionDialog(S.occasions.find(o => o.id === id));
+    case 'delOcc': return confirmTwice(b, t('sure'), () => act('delete_occasion', { p_id: id }, t('removedToast')));
+    case 'addMember': return memberDialog();
+    case 'addCity': {
+      const c = $('#newCity').value.trim();
+      if (c && !cities().some(x => fold(x) === fold(c))) { S.config.cities = [...cities(), c]; render(); }
+      return;
+    }
+    case 'delCity': S.config.cities = cities().filter(x => x !== b.dataset.c); return render();
+    case 'saveShops': return act('save_settings', { p_platforms: checked('plat'), p_cities: cities() }, t('saved'));
+    case 'resetDemo': return confirmTwice(b, t('sure'), async () => { api.reset(); location.reload(); });
+  }
+});
+$('#view').addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.act === 'bought') return act('set_purchased', { p_id: el.dataset.id, p_value: el.checked });
+  if (el.dataset.act === 'assignSel' && el.value) return act('assign', { p_id: el.dataset.id, p_recipient: el.value }, t('assigned', { name: nameOf(el.value) }));
+  if (el.id === 'histPerson') { S.histPerson = el.value; return render(); }
+  if (el.id === 'langSel') { setLang(el.value); store.set('lang', el.value); applyStatic(); return render(); }
+  if (el.id === 'themeSel') return setTheme(el.value);
+  if (el.id === 'shopCitySel') { S.shopCity = el.value; store.set('shopCity', el.value); return render(); }
+});
+$('#view').addEventListener('input', e => {
+  const el = e.target;
+  if (!['q', 'sort', 'occ', 'shop', 'city', 'avail'].includes(el.id)) return;
+  S.f[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+  renderList();
+});
+$('#view').addEventListener('keydown', e => {
+  if (e.target.id === 'newCity' && e.key === 'Enter') { e.preventDefault(); $('[data-act=addCity]').click(); }
+});
+
+$('#tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-view]'); if (!b) return;
+  S.view = b.dataset.view; S.recOffset = 0; render(); window.scrollTo({ top: 0 });
+});
+function setTheme(v) { store.set('theme', v === 'auto' ? null : v); applyTheme(season()); render(); }
+$('#seasonSel').addEventListener('change', e => setTheme(e.target.value));
+$('#langBtn').addEventListener('click', () => {
+  const l = getLang() === 'fr' ? 'en' : 'fr';
+  setLang(l); store.set('lang', l); applyStatic();
+  if (!$('#main').hidden) render(); else renderHeaderLite();
+});
+$('#signOut').addEventListener('click', async () => { await api.signOut(); S.me = null; start(); });
+
+/* ---------------- sign in and joining ---------------- */
+function renderHeaderLite() {
+  $('#familyTitle').textContent = t('title', { family: C.familyName || t('ourFamily') });
+  $('#countdown').textContent = t('tagline');
+  $('#langBtn').textContent = getLang() === 'fr' ? 'EN' : 'FR';
+  $('#seasonSel').innerHTML = opts([['auto', t('season_auto')], ...Object.keys(THEMES).map(k => [k, t('season_' + k)])], themeChoice());
+}
+
+$('#authForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const email = $('#email').value.trim();
+  $('#authMsg').textContent = '';
+  try { await api.signIn(email); $('#authMsg').textContent = t('checkEmail', { email }); }
+  catch (err) { $('#authMsg').textContent = t('err_signin'); console.error(err); }
+});
+
+let joinCode = '';
+$('#codeForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  joinCode = $('#codeIn').value.trim();
+  $('#joinErr').textContent = '';
+  try {
+    const list = await api.unlinked(joinCode);
+    $('#joinList').innerHTML = list.map(p => `<button type="button" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('') || `<p class="note">${t('nobodyYet')}</p>`;
+    $('#joinPick').hidden = false;
+    $('#joinName').focus();
+  } catch (err) { $('#joinErr').textContent = String(err.message).includes('bad_code') ? t('err_bad_code') : t('err_network'); }
+});
+async function doJoin(person, name) {
+  try { await api.join(joinCode, person, name); S.view = null; await reload(); }
+  catch (err) { const k = ERRS.find(x => String(err.message).includes(x)); $('#joinErr').textContent = k ? t('err_' + k) : t('err_network'); }
+}
+$('#joinList').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) doJoin(b.dataset.id, null); });
+$('#joinNew').addEventListener('submit', e => { e.preventDefault(); doJoin(null, $('#joinName').value); });
+$('#joinOut').addEventListener('click', async () => { await api.signOut(); start(); });
+
+async function start() {
+  renderHeaderLite();
+  const sess = await api.session();
+  if (!sess) return show('auth');
+  try {
+    const st = await api.state();
+    if (!st) {
+      show('join');
+      if (api.kind === 'demo') { $('#codeIn').value = 'demo'; }
+      return;
+    }
+    applyState(st); show('main'); render();
+  } catch (e) { fail(e); show('auth'); }
+}
+
+async function refresh() {
+  if (document.hidden || $('#main').hidden || $('#dlg').open) return;
+  const a = document.activeElement;
+  if (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
+  try { const st = await api.state(); if (st) { applyState(st); render(); } } catch {}
+}
+document.addEventListener('visibilitychange', refresh);
+setInterval(refresh, 45000);
+
+/* ---------------- boot ---------------- */
+{
+  const saved = store.get('lang');
+  setLang(saved || (/^fr/i.test(navigator.language || '') ? 'fr' : 'en'));
+  applyStatic();
+  applyTheme(season());
+  $('#demo').hidden = api.kind !== 'demo';
+  api.onAuth(u => { if (u && $('#main').hidden) start(); });
+  start();
+}

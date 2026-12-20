@@ -1,10 +1,13 @@
 // Fill these in after creating your Supabase project (Project Settings -> API).
-// The key here is the PUBLIC "anon" / "publishable" key: it is safe in a website,
-// because the database only answers people who know the family code.
-// Leave both empty to run in demo mode (data stays in your own browser, code: demo).
+// The key is the PUBLIC "anon" / "publishable" key: it is safe in a website.
+// The database only answers family members who signed in and joined with the family code.
+// Leave url and key empty to run in demo mode (data stays in your own browser, code: demo).
 window.WISHLIST_CONFIG = {
   supabaseUrl: "",
   supabaseKey: "",
-  familyName: "Our family",
-  currency: "EUR"
+  familyName: "",          // e.g. "Durand" -> "Durand wishlist". Empty: "Our family wishlist"
+  currency: "EUR",
+  country: "fr",           // default country for shop links: fr, es, uk, de, it, be, nl, pt, ch, ca, us
+  aiEnabled: false,        // true once the "recommend" edge function and ANTHROPIC_API_KEY are set up
+  linkPreview: true        // reads shop pages through the "link-preview" edge function
 };
