@@ -2,6 +2,7 @@ import { makeBackend } from './backend.js';
 import { t, getLang, setLang, applyStatic } from './i18n.js';
 import { THEMES, seasonFor, applyTheme, mascot } from './themes.js';
 import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
+import { parseNotes } from './quickadd.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
 const C = window.WISHLIST_CONFIG || {};
@@ -161,7 +162,7 @@ $('#dlgForm').addEventListener('submit', async e => {
   try { if ((await dlgSubmit()) !== false) $('#dlg').close(); } finally { b.disabled = false; }
 });
 $('#dlgCancel').addEventListener('click', () => $('#dlg').close());
-$('#dlg').addEventListener('close', () => { S.photo = null; dlgSubmit = null; });
+$('#dlg').addEventListener('close', () => { S.photo = null; dlgSubmit = null; $('#dlg').classList.remove('side'); });
 
 const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 const tagToggles = (name, selected) => `<div class="toggles">${Object.keys(TAGS).map(id =>
@@ -341,7 +342,8 @@ function viewPerson(pid) {
       <p class="note">${mine ? t('noteMine') : p.linked ? t('noteOther', { name: esc(p.name) }) : t('noteManaged', { name: esc(p.name) })}</p>
     </div>
     <div class="row"><button type="button" class="btn" data-act="add" data-for="${esc(pid)}">${t('addIdea')}</button>
-      <button type="button" class="btn ghost" data-act="addSeries" data-for="${esc(pid)}">${t('addSeries')}</button></div>
+      <button type="button" class="btn ghost" data-act="addSeries" data-for="${esc(pid)}">${t('addSeries')}</button>
+      <button type="button" class="btn ghost" data-act="quick" data-for="${esc(pid)}">⚡ ${t('quickAdd')}</button></div>
   </div>
   <div class="profile">${profileChips(p)}${canManage(pid) ? `<button type="button" class="link" data-act="profile" data-id="${esc(pid)}">${t('editProfile')}</button>` : ''}</div>
   ${viewSeries(pid)}
@@ -457,7 +459,8 @@ function viewPool() {
   }).join('');
   return `
   <div class="listHead"><div><h2>${t('openIdeas')}</h2><p class="note">${t('poolNote')}</p></div>
-    <button type="button" class="btn" data-act="add" data-for="">${t('addOpenIdea')}</button></div>
+    <div class="row"><button type="button" class="btn" data-act="add" data-for="">${t('addOpenIdea')}</button>
+      <button type="button" class="btn ghost" data-act="quick" data-for="">⚡ ${t('quickAdd')}</button></div></div>
   <div id="selBar" class="selBar"></div>
   <div class="grid">${cards || `<div class="empty">${mascot(season())}<h3>${t('poolEmpty')}</h3><p>${t('poolEmptyHint')}</p></div>`}</div>`;
 }
@@ -602,6 +605,90 @@ function seriesDialog(s, pid) {
   showImg(); wirePhoto(showImg);
   $('#fFor').addEventListener('change', () => { $('#fHint').textContent = noteFor($('#fFor').value); });
   $('#fFill').addEventListener('click', () => fillFromLink(showImg, () => {}, () => {}));
+}
+
+/* ---------------- quick add: paste notes, check the drafts, add them all ---------------- */
+function quickDialog(pid) {
+  $('#dlg').classList.add('side');
+  openDialog(t('quickAdd'), `<p class="note">${t('quickNote')}</p>
+    <label>${t('quickDefault')} <select id="qFor">${peopleOpts(pid || '', [['', t('openIdeaAnyone')]])}</select></label>
+    <label>${t('quickText')} <textarea id="qText" rows="10" maxlength="12000" required placeholder="${esc(t('quickPh'))}"></textarea></label>`,
+  async () => {
+    const rows = parseNotes($('#qText').value, S.people, $('#qFor').value);
+    if (!rows.length) { toast(t('quickNone')); return false; }
+    if (rows.some(x => x.url) && api.features.preview) toast(t('quickReading'));
+    await Promise.all(rows.filter(x => x.url).map(async (x, i) => {
+      let info = null;
+      if (api.features.preview && i < 15) { try { info = await api.linkPreview(x.url); } catch {} }
+      if (info?.error) info = null;
+      x.title ||= (info?.title || titleFromUrl(x.url)).slice(0, 120);
+      if (info?.price && (!info.currency || info.currency.toUpperCase() === (C.currency || 'EUR'))) x.price ??= info.price;
+      x.image = info?.image || null;
+    }));
+    if ($('#dlg').open && $('#qText')) quickDrafts(rows);
+    return false;
+  }, t('quickPrepare'));
+}
+function quickDrafts(rows) {
+  const row = (x, n) => `<li class="draft" data-n="${n}">
+    <label class="check"><input type="checkbox" class="qOn" checked> ${t('quickKeep')}</label>${x.volumes ? `<span class="tag line">📚 ${t('quickSeries')}</span>` : ''}
+    ${safeImg(x.image) ? `<img src="${esc(x.image)}" alt="">` : ''}
+    <label>${t('forWhom')} <select class="qWho">${peopleOpts(x.person, x.volumes ? [['', t('quickChoose')]] : [['', t('openIdeaAnyone')]])}</select></label>
+    <label>${t('whatIsIt')} <input class="qTitle" maxlength="${x.volumes ? 100 : 120}" value="${esc(x.title)}"></label>
+    <div class="two">${x.volumes ? `<label>${t('volHave')} <input class="qOwn" value="${esc(x.volumes)}"></label>
+      <label>${t('volTotal')} <input class="qTotal" type="number" min="1" max="500"></label>` : ''}
+      <label>${t(x.volumes ? 'volPrice' : 'price')} <input class="qPrice" type="number" min="0" step="0.01" value="${x.price ?? ''}"></label></div>
+    ${x.volumes ? '' : `<label class="check qBoughtL"><input type="checkbox" class="qBought"${x.bought ? ' checked' : ''}> ${t('iBoughtIt')}</label>`}
+    <p class="note qVis"></p><p class="warn qDup" hidden></p></li>`;
+  $('#dlgBody').innerHTML = `<p class="note">${t('quickCheck')}</p><ul class="drafts">${rows.map(row).join('')}</ul>`;
+  const items = () => [...document.querySelectorAll('.draft')];
+  const refresh = () => {
+    for (const li of items()) {
+      const who = $('.qWho', li).value, title = $('.qTitle', li).value, ser = !!$('.qTotal', li), on = $('.qOn', li).checked;
+      li.classList.toggle('off', !on);
+      $('.qVis', li).textContent = ser ? (who ? t('seriesFormNote', { name: who === S.me ? t('youLower') : nameOf(who) }) : '') : visHint(who || null, !who || who === S.me);
+      if (!ser) $('.qBoughtL', li).hidden = !who || who === S.me;
+      const past = who && title && pastMatch(who, title);
+      const dup = ser ? S.series.find(s => s.person_id === who && similar(s.title, title)) : S.items.find(i => !i.given_at && (i.recipient_id || '') === who && similar(i.title, title));
+      $('.qDup', li).hidden = !(past || dup);
+      $('.qDup', li).textContent = past ? t('dupPast', { name: nameOf(who), title: past.title, year: parseD(past.given_at).getFullYear() }) : dup ? t('dupList', { title: dup.title }) : '';
+    }
+    $('#dlgSave').textContent = t('quickAddN', { n: items().filter(li => $('.qOn', li).checked).length });
+  };
+  $('.drafts').addEventListener('input', refresh);
+  refresh();
+  dlgSubmit = async () => {
+    const todo = items().filter(li => $('.qOn', li).checked);
+    if (!todo.length) { toast(t('quickNone')); return false; }
+    for (const li of todo) {                                   // check everything before saving anything
+      const tot = $('.qTotal', li), own = tot && parseRanges($('.qOwn', li).value);
+      const bad = !$('.qTitle', li).value.trim() ? $('.qTitle', li) : tot && !$('.qWho', li).value ? $('.qWho', li)
+        : tot && !own ? $('.qOwn', li) : tot && (!+tot.value || own.some(v => v > +tot.value)) ? tot : null;
+      if (bad) { bad.focus(); toast(t('quickFix')); return false; }
+    }
+    let done = 0;
+    try {
+      for (const li of todo) {
+        const x = rows[+li.dataset.n], who = $('.qWho', li).value || null, title = $('.qTitle', li).value, price = num($('.qPrice', li).value);
+        if ($('.qTotal', li)) {
+          await api.call('save_series', { p_id: null, p_person: who, p_title: title, p_url: x.url, p_image_url: x.image || null, p_price: price, p_notes: null,
+            p_total: +$('.qTotal', li).value, p_running: false, p_owned: parseRanges($('.qOwn', li).value), p_ordered: [] });
+        } else {
+          const host = x.url ? new URL(x.url).hostname : '', key = Object.keys(HOSTS).find(k => host.includes(k));
+          const id = await api.call('save_item', { p_id: null, p_recipient: who, p_title: title, p_url: x.url, p_image_url: x.image || null, p_price: price, p_notes: null,
+            p_priority: 2, p_tags: autoTags(title), p_shop: key && platforms().includes(HOSTS[key]) ? HOSTS[key] : null, p_city: null, p_occasion: null, p_visible: !who || who === S.me });
+          li.remove(); done++;                                 // saved: a retry must not add it twice
+          if (who && who !== S.me && $('.qBought', li).checked) {
+            await api.call('claim', { p_id: id, p_claim: true });
+            await api.call('set_purchased', { p_id: id, p_value: true });
+          }
+          continue;
+        }
+        li.remove(); done++;
+      }
+    } catch (e) { fail(e); refresh(); try { await reload(); } catch {} return items().length ? false : true; }
+    await reload(); toast(t('quickDone', { n: done }));
+  };
 }
 
 /* ---------------- history ---------------- */
@@ -881,6 +968,7 @@ $('#view').addEventListener('click', e => {
   switch (b.dataset.act) {
     case 'add': return itemDialog(null, { recipient: b.dataset.for || '' });
     case 'edit': return it && itemDialog(it);
+    case 'quick': return quickDialog(b.dataset.for);
     case 'addSeries': return seriesDialog(null, b.dataset.for);
     case 'editSeries': return ser && seriesDialog(ser);
     case 'delSeries': return confirmTwice(b, t('sure'), () => act('delete_series', { p_id: id }, t('removedToast')));
