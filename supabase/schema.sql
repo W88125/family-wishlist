@@ -1,4 +1,4 @@
--- Family wishlist database (version 4)
+-- Family wishlist database (version 5)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
 -- Before the first run, change the family code on the LAST line.
 --
@@ -120,6 +120,32 @@ create table if not exists public.wl_contrib (
   primary key (item_id, person_id)
 );
 
+-- book and comic series (version 5): one row per series, volumes kept as numbers
+create table if not exists public.wl_series (
+  id          uuid primary key default gen_random_uuid(),
+  person_id   uuid not null references public.wl_people(id) on delete cascade,      -- whose collection
+  added_by_id uuid not null references public.wl_people(id) on delete cascade,
+  title       text not null check (char_length(btrim(title)) between 1 and 100),
+  url         text check (url is null or (url ~* '^https?://' and char_length(url) <= 1000)),
+  image_url   text check (image_url is null or (image_url ~* '^https://' and char_length(image_url) <= 1000)),
+  price       numeric(10,2) check (price is null or price >= 0),                    -- for one volume
+  notes       text check (notes is null or char_length(notes) <= 500),
+  total       int not null check (total between 1 and 500),                         -- volumes published so far
+  running     boolean not null default false,                                       -- more volumes to come
+  owned       int[] not null default '{}',
+  ordered     int[] not null default '{}',
+  archived    boolean not null default false,
+  created_at  timestamptz not null default now()
+);
+-- volumes somebody is giving; never shown to the collector
+create table if not exists public.wl_series_gifts (
+  series_id  uuid not null references public.wl_series(id) on delete cascade,
+  volume     int not null,
+  person_id  uuid not null references public.wl_people(id) on delete cascade,
+  purchased  boolean not null default false,
+  primary key (series_id, volume)
+);
+
 create table if not exists public.wl_ai_usage (
   person_id uuid not null references public.wl_people(id) on delete cascade,
   day       date not null default current_date,
@@ -135,8 +161,11 @@ alter table public.wl_contrib   enable row level security;
 alter table public.wl_ai_usage  enable row level security;
 alter table public.wl_sessions  enable row level security;
 alter table public.wl_tries     enable row level security;
+alter table public.wl_series    enable row level security;
+alter table public.wl_series_gifts enable row level security;
 revoke all on public.wl_config, public.wl_people, public.wl_occasions, public.wl_items,
-              public.wl_contrib, public.wl_ai_usage, public.wl_sessions, public.wl_tries from anon, authenticated;
+              public.wl_contrib, public.wl_ai_usage, public.wl_sessions, public.wl_tries,
+              public.wl_series, public.wl_series_gifts from anon, authenticated;
 
 -- ---------- photo storage ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -289,7 +318,19 @@ begin
                or (i.recipient_id is not null and i.recipient_id <> me and i.recipient_id <> i.added_by_id))
               and (not i.archived or i.claimed_by_id = me
                    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me))
-            )), '[]'::jsonb)
+            )), '[]'::jsonb),
+    'series', coalesce((select jsonb_agg(
+        jsonb_build_object(
+          'id', s.id, 'person_id', s.person_id, 'added_by_id', s.added_by_id, 'title', s.title, 'url', s.url,
+          'image_url', s.image_url, 'price', s.price, 'notes', s.notes, 'total', s.total, 'running', s.running,
+          'owned', s.owned, 'ordered', s.ordered, 'archived', s.archived,
+          'gifts', case when s.person_id = me then '[]'::jsonb else
+             coalesce((select jsonb_agg(jsonb_build_object('volume', g.volume, 'person_id', g.person_id, 'purchased', g.purchased) order by g.volume)
+                         from wl_series_gifts g where g.series_id = s.id), '[]'::jsonb) end
+        ) order by lower(s.title))
+      from wl_series s
+      where not s.archived
+         or (s.person_id <> me and exists (select 1 from wl_series_gifts g where g.series_id = s.id and g.person_id = me))), '[]'::jsonb)
   );
 end $$;
 
@@ -455,6 +496,114 @@ begin
   return v;
 end $$;
 
+-- ---------- book and comic series ----------
+-- sorted, no doubles, only volumes that exist
+create or replace function public.wl_volumes(p_list int[], p_total int, p_except int[] default '{}')
+returns int[] language sql immutable set search_path = public as $$
+  select coalesce(array_agg(distinct v order by v), '{}') from unnest(coalesce(p_list, '{}')) v
+  where v between 1 and p_total and not (v = any (coalesce(p_except, '{}')));
+$$;
+
+-- the collector, whoever added the series, or anyone for a person who has not joined
+create or replace function public.wl_can_edit_series(p_id uuid, p_me uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from wl_series s where s.id = p_id and not s.archived
+    and (s.person_id = p_me or s.added_by_id = p_me or wl_can_manage(s.person_id)));
+$$;
+
+create or replace function public.wl_save_series(
+  p_id uuid, p_person uuid, p_title text, p_url text, p_image_url text, p_price numeric, p_notes text,
+  p_total int, p_running boolean, p_owned int[], p_ordered int[]
+) returns uuid language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); v uuid; o int[] := wl_volumes(p_owned, p_total);
+begin
+  if p_id is null then
+    insert into wl_series (person_id, added_by_id, title, url, image_url, price, notes, total, running, owned, ordered)
+    values (p_person, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
+            nullif(btrim(p_notes), ''), p_total, coalesce(p_running, false), o, wl_volumes(p_ordered, p_total, o))
+    returning id into v;
+  else
+    if not wl_can_edit_series(p_id, me) then raise exception 'not_allowed'; end if;
+    -- the collector stays the same: moving it would show them who reserved what
+    update wl_series s set title = btrim(p_title), url = nullif(btrim(p_url), ''), image_url = nullif(btrim(p_image_url), ''),
+      price = p_price, notes = nullif(btrim(p_notes), ''), total = p_total, running = coalesce(p_running, false),
+      owned = o, ordered = wl_volumes(p_ordered, p_total, o)
+    where s.id = p_id returning s.id into v;
+  end if;
+  return v;
+end $$;
+
+-- one volume: 'owned', 'ordered' or 'missing'
+create or replace function public.wl_set_volume(p_id uuid, p_volume int, p_status text)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not wl_can_edit_series(p_id, me) or p_status is null or p_status not in ('owned', 'ordered', 'missing') then
+    raise exception 'not_allowed';
+  end if;
+  update wl_series s set
+    owned   = wl_volumes(case when p_status = 'owned'   then s.owned   || p_volume else array_remove(s.owned,   p_volume) end, s.total),
+    ordered = wl_volumes(case when p_status = 'ordered' then s.ordered || p_volume else array_remove(s.ordered, p_volume) end, s.total)
+  where s.id = p_id;
+end $$;
+
+-- removing a series somebody is buying for keeps it, marked removed, for them
+create or replace function public.wl_delete_series(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not wl_can_edit_series(p_id, me) then raise exception 'not_allowed'; end if;
+  if exists (select 1 from wl_series_gifts g where g.series_id = p_id and g.person_id <> me) then
+    update wl_series s set archived = true where s.id = p_id;
+  else
+    delete from wl_series s where s.id = p_id;
+  end if;
+end $$;
+
+create or replace function public.wl_claim_volume(p_id uuid, p_volume int, p_claim boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); n int;
+begin
+  if p_claim then
+    insert into wl_series_gifts (series_id, volume, person_id)
+    select s.id, p_volume, me from wl_series s
+     where s.id = p_id and s.person_id <> me and not s.archived and p_volume between 1 and s.total
+       and not (p_volume = any (s.owned)) and not (p_volume = any (s.ordered))
+    on conflict do nothing;
+    get diagnostics n = row_count;
+    if n = 0 then raise exception 'already_claimed'; end if;
+  else
+    delete from wl_series_gifts g where g.series_id = p_id and g.volume = p_volume and g.person_id = me;
+    delete from wl_series s where s.id = p_id and s.archived
+       and not exists (select 1 from wl_series_gifts g where g.series_id = s.id);
+  end if;
+end $$;
+
+create or replace function public.wl_volume_purchased(p_id uuid, p_volume int, p_value boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  update wl_series_gifts g set purchased = p_value where g.series_id = p_id and g.volume = p_volume and g.person_id = me;
+end $$;
+
+-- offered: the volume joins the collection and the gift goes to the shared history
+create or replace function public.wl_volume_given(p_id uuid, p_volume int, p_date date)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); n int;
+begin
+  delete from wl_series_gifts g where g.series_id = p_id and g.volume = p_volume and g.person_id = me;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'not_allowed'; end if;
+  insert into wl_items (recipient_id, added_by_id, title, image_url, price, given_at, given_by_id, purchased)
+  select s.person_id, me, btrim(s.title) || ' #' || p_volume, s.image_url, s.price, coalesce(p_date, current_date), me, true
+    from wl_series s where s.id = p_id;
+  update wl_series s set owned = wl_volumes(s.owned || p_volume, greatest(s.total, p_volume)),
+    ordered = array_remove(s.ordered, p_volume), total = greatest(s.total, p_volume)
+  where s.id = p_id;
+  delete from wl_series s where s.id = p_id and s.archived
+     and not exists (select 1 from wl_series_gifts g where g.series_id = s.id);
+end $$;
+
 -- ---------- occasions and family settings ----------
 create or replace function public.wl_save_occasion(p_id uuid, p_name text, p_date date, p_person uuid)
 returns uuid language plpgsql security definer set search_path = public as $$
@@ -529,6 +678,12 @@ grant execute on function
   public.wl_set_purchased(uuid, boolean),
   public.wl_mark_given(uuid, date),
   public.wl_add_history(uuid, text, date, uuid, text),
+  public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[]),
+  public.wl_set_volume(uuid, int, text),
+  public.wl_delete_series(uuid),
+  public.wl_claim_volume(uuid, int, boolean),
+  public.wl_volume_purchased(uuid, int, boolean),
+  public.wl_volume_given(uuid, int, date),
   public.wl_save_occasion(uuid, text, date, uuid),
   public.wl_delete_occasion(uuid),
   public.wl_save_settings(jsonb, jsonb),
