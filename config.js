@@ -3,11 +3,11 @@
 // The database only answers family members who signed in and joined with the family code.
 // Leave url and key empty to run in demo mode (data stays in your own browser, code: demo).
 window.WISHLIST_CONFIG = {
-  supabaseUrl: "",
-  supabaseKey: "",
+  supabaseUrl: "https://ekaalesyxdfoqugujvnd.supabase.co",
+  supabaseKey: "sb_publishable_Kq36V5ydOxamx7IPDUXfoQ_xIOzMvYl",
   familyName: "",          // e.g. "Durand" -> "Durand wishlist". Empty: "Our family wishlist"
   currency: "EUR",
   country: "fr",           // default country for shop links: fr, es, uk, de, it, be, nl, pt, ch, ca, us
   aiEnabled: false,        // true once the "recommend" edge function and ANTHROPIC_API_KEY are set up
-  linkPreview: true        // reads shop pages through the "link-preview" edge function
+  linkPreview: false       // set to true once deployed: reads shop pages through the "link-preview" edge function
 };
