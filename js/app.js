@@ -103,11 +103,12 @@ const matchesFor = i => S.people.map(p => matchScore(p, itemTags(i), i.price, i.
 
 const AGE = { baby: 'b', kid: 'k', teen: 't', adult: 'a', senior: 's' };
 const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
+const ownedIdeas = p => p.owned_ideas || [];
 function recommend(pid) {
   const p = P(pid), ss = { winter: 'w', spring: 'p', summer: 'u', autumn: 'f' }[seasonFor()];
   const known = S.items.filter(i => i.recipient_id === pid).map(i => i.title);
   const day = isoD(new Date());
-  const all = IDEAS.filter(x => !p.age_group || x.ages.includes(AGE[p.age_group]))
+  const all = IDEAS.filter(x => !ownedIdeas(p).includes(x.en) && (!p.age_group || x.ages.includes(AGE[p.age_group])))
     .map(x => {
       const hits = [...x.tags.filter(tg => p.interests.includes(tg)), ...ownHits(p, x.en, x.fr)];
       let s = hits.length * 3 + (x.seasons.includes(ss) ? 1 : 0);
@@ -379,6 +380,7 @@ function viewPerson(pid) {
     </div>
     <div id="aiRecs"></div>
     <div id="recs" class="grid"></div>
+    <details id="ownedIdeas" class="vols" hidden></details>
   </section>`;
 }
 
@@ -420,10 +422,25 @@ function renderRecs() {
         <h3>${esc(title)}</h3>
         <div class="meta"><span class="price">${esc(money(x.min))} – ${esc(money(x.max))}</span>${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
         <details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>
-        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button></div>
+        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
+          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button></div>
       </div></article>`;
-  }).join('');
+  }).join('') || `<p class="note">${t('noMoreIdeas')}</p>`;
+  const own = ownedIdeas(P(pid)), box = $('#ownedIdeas');
+  box.hidden = !own.length;
+  box.innerHTML = `<summary>${t('ownedList', { n: own.length })}</summary><ul class="rows">${own.map(en => {
+    const name = IDEAS.find(x => x.en === en)?.[l] || en;
+    return `<li><span>${esc(name)}</span><button type="button" class="link" data-act="unownIdea" data-idea="${esc(en)}" aria-label="${esc(t('suggestAgain') + ': ' + name)}">${t('suggestAgain')}</button></li>`;
+  }).join('')}</ul>`;
   renderAi();
+}
+// the next suggestion takes its place at once; saving follows
+async function setIdeaOwned(pid, idea, owned) {
+  const p = P(pid);
+  p.owned_ideas = [...ownedIdeas(p).filter(x => x !== idea), ...(owned ? [idea] : [])];
+  renderRecs();
+  try { await api.call('idea_owned', { p_person: pid, p_idea: idea, p_owned: owned }); toast(t(owned ? 'ownedToast' : 'unownedToast')); }
+  catch (e) { fail(e); try { await reload(); } catch {} }
 }
 
 function renderAi() {
@@ -1083,6 +1100,8 @@ $('#view').addEventListener('click', e => {
     case 'profile': return profileDialog(id);
     case 'addInterest': profileDialog(id); $('#pInts').scrollIntoView({ block: 'center' }); return $('#pNew').focus({ preventScroll: true });
     case 'dropInterest': return P(id) && dropInterest(P(id), b.dataset.v);
+    case 'ownIdea': return setIdeaOwned(S.view, b.dataset.idea, true);
+    case 'unownIdea': return setIdeaOwned(S.view, b.dataset.idea, false);
     case 'moreRecs': S.recOffset += 6; return renderRecs();
     case 'ai': return askAi(id);
     case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });

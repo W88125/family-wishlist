@@ -202,6 +202,10 @@ function demo() {
       const p = d.people.find(x => x.id === p_person); if (p) p.pin = null;
       if (p_person === me) store.set('demoMe', null);
     },
+    idea_owned(d, me, { p_person, p_idea, p_owned }) {
+      const p = d.people.find(x => x.id === p_person); if (!p) return;
+      p.owned_ideas = [...(p.owned_ideas || []).filter(x => x !== p_idea), ...(p_owned ? [p_idea] : [])];
+    },
     save_profile(d, me, a) {
       if (!canManage(d, a.p_person)) fail('not_allowed');
       Object.assign(d.people.find(p => p.id === a.p_person), {

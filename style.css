@@ -241,3 +241,5 @@ button.vol:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
 .chip.add{background:none;border:2px dashed var(--line);color:inherit;font-family:Nunito,sans-serif;cursor:pointer;min-height:32px}
 #pInts .note{margin:0 0 8px}
 #pInts .inline{margin-top:10px}
+
+#ownedIdeas{margin-top:16px}
