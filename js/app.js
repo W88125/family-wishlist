@@ -2,6 +2,7 @@ import { makeBackend } from './backend.js';
 import { t, getLang, setLang, applyStatic } from './i18n.js';
 import { THEMES, seasonFor, applyTheme, mascot } from './themes.js';
 import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
+import { lookupSeries } from './lookup.js';
 import { parseNotes } from './quickadd.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
@@ -570,6 +571,40 @@ function tapVolume(s, n) {
   volQueue = volQueue.then(() => api.call('set_volume', { p_id: s.id, p_volume: n, p_status: st }))
     .catch(async e => { fail(e); try { await reload(); } catch {} });
 }
+// fills empty fields, and offers a button wherever something different is already written
+async function consolidate(btn, box, f) {
+  const title = f.title.value.trim();
+  if (!title) { f.title.focus(); return toast(t('lookNoTitle')); }
+  btn.disabled = true; box.hidden = false; box.textContent = t('looking');
+  let r;
+  try { r = await lookupSeries(title, f.author.value.trim()); }
+  catch (e) { console.error(e); box.textContent = t('lookFailed'); return; }
+  finally { btn.disabled = false; }
+  if (!box.isConnected) return;
+  if (!r) { box.textContent = t('lookNothing'); return; }
+  box.textContent = '';
+  const line = (text, use) => {
+    const p = document.createElement('p'); p.textContent = text + ' ';
+    if (use) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ghost small'; b.textContent = t('lookUse');
+      b.addEventListener('click', () => { use(); b.replaceWith('✓'); }); p.append(b);
+    }
+    box.append(p);
+  };
+  const put = (el, v, label) => {
+    const set = () => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    const now = el.value.trim();
+    if (!now) set();
+    line((now && now !== String(v) ? '' : '✓ ') + label + ' ' + v, now && now !== String(v) ? set : null);
+  };
+  if (r.author) put(f.author, r.author, t('lookAuthor'));
+  const owned = Math.max(0, ...(parseRanges(f.volumes.value) || []));
+  if (r.total && r.total >= owned) put(f.total, r.total, t('lookTotal'));
+  else line(t('lookNoTotal'));
+  if (r.running && f.running && !f.running.checked) { f.running.checked = true; line('✓ ' + t('running')); }
+  if (r.image) { if (f.hasImage()) line(t('lookCover'), () => f.setImage(r.image)); else { f.setImage(r.image); line('✓ ' + t('lookCover')); } }
+  const note = document.createElement('p'); note.className = 'note'; note.textContent = t('lookSources', { list: r.sources.join(', ') }); box.append(note);
+}
 function seriesDialog(s, pid) {
   S.photo = { url: s?.image_url || null, blob: null };
   const noteFor = r => t('seriesFormNote', { name: r === S.me ? t('youLower') : nameOf(r) });
@@ -579,6 +614,8 @@ function seriesDialog(s, pid) {
     <p id="fHint" class="note">${esc(noteFor(who))}</p>
     <label>${t('seriesName')} <input id="fTitle" maxlength="100" required value="${esc(s?.title || '')}" placeholder="${t('seriesPh')}"></label>
     <label>${t('author')} <input id="vAuthor" maxlength="100" value="${esc(s?.author || '')}" placeholder="${t('authorPh')}" autocomplete="off"></label>
+    <div><button type="button" id="vLook" class="btn ghost small">🔎 ${t('lookUp')}</button></div>
+    <div id="vFound" class="found" aria-live="polite" hidden></div>
     <div class="two">
       <label>${t('volTotal')} <input id="vTotal" type="number" min="1" max="500" step="1" required inputmode="numeric" value="${s?.total ?? ''}"></label>
       <label>${t('volPrice')} <input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${s?.price ?? ''}"></label>
@@ -605,6 +642,8 @@ function seriesDialog(s, pid) {
   });
   const showImg = () => { const u = S.photo?.url; $('#fImg').hidden = !u; $('#fImgDel').hidden = !u; if (u) $('#fImg').src = u; };
   showImg(); wirePhoto(showImg);
+  $('#vLook').addEventListener('click', e => consolidate(e.currentTarget, $('#vFound'), { title: $('#fTitle'), author: $('#vAuthor'), total: $('#vTotal'), volumes: $('#vOwn'), running: $('#vRun'),
+    hasImage: () => !!S.photo?.url, setImage: u => { if (S.photo) { S.photo = { url: u, blob: null }; showImg(); } } }));
   $('#fFor').addEventListener('change', () => { $('#fHint').textContent = noteFor($('#fFor').value); });
   $('#fFill').addEventListener('click', () => fillFromLink(showImg, () => {}, () => {}));
 }
@@ -641,6 +680,7 @@ function quickDrafts(rows) {
       <label>${t('volHave')} <input class="qOwn" value="${esc(x.volumes)}"></label>
       <label>${t('volTotal')} <input class="qTotal" type="number" min="1" max="500"></label>` : ''}
       <label>${t(x.volumes ? 'volPrice' : 'price')} <input class="qPrice" type="number" min="0" step="0.01" value="${x.price ?? ''}"></label></div>
+    ${x.volumes ? `<div><button type="button" class="btn ghost small qLook">🔎 ${t('lookUp')}</button></div><div class="found" aria-live="polite" hidden></div>` : ''}
     ${x.volumes ? '' : `<label class="check qBoughtL"><input type="checkbox" class="qBought"${x.bought ? ' checked' : ''}> ${t('iBoughtIt')}</label>`}
     <p class="note qVis"></p><p class="warn qDup" hidden></p></li>`;
   $('#dlgBody').innerHTML = `<p class="note">${t('quickCheck')}</p><ul class="drafts">${rows.map(row).join('')}</ul>`;
@@ -658,6 +698,11 @@ function quickDrafts(rows) {
     }
     $('#dlgSave').textContent = t('quickAddN', { n: items().filter(li => $('.qOn', li).checked).length });
   };
+  $('.drafts').addEventListener('click', e => {
+    const b = e.target.closest('.qLook'); if (!b) return;
+    const li = b.closest('.draft'), x = rows[+li.dataset.n];
+    consolidate(b, $('.found', li), { title: $('.qTitle', li), author: $('.qAuthor', li), total: $('.qTotal', li), volumes: $('.qOwn', li), hasImage: () => !!x.image, setImage: u => { x.image = u; } });
+  });
   $('.drafts').addEventListener('input', refresh);
   refresh();
   dlgSubmit = async () => {

@@ -8,6 +8,7 @@ A small website where the family keeps gift lists, for themselves and for each o
 - **Surprises stay secret.** You never see who claimed or chipped in on your gifts, nor ideas others added for you, until the gift is given.
 - **Private or visible.** Each idea has a switch. For someone else, private hides it from them; visible lets them see it, but never who is getting it. On your own list or among open ideas, private means only you see it.
 - **Book and comic series.** One card per series, with a progress bar for volumes owned and ordered. Family members can reserve a missing volume; the collector never sees it until it is given.
+- **Series look-up.** A button fills in the author, number of volumes and cover from free catalogues (BnF, AniList, Open Library). Only the series name and author are sent.
 - **Quick add.** Paste notes or shop links, check the drafts, and add them all at once. It follows fixed rules, without AI or cost.
 - **Group gifts.** Several people chip in on one gift, with a progress bar.
 - **Occasions and countdown.** Christmas, anniversaries and everyone's birthday (from their profile), with a countdown in the header.

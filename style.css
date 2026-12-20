@@ -228,3 +228,8 @@ button.vol:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
 #dlg #dlgBody label.check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
 #dlg #dlgBody label.check[hidden]{display:none}
 #dlg #dlgBody label.check input{width:auto;margin:0}
+
+/* series look-up */
+.found{border:2px dashed var(--line);border-radius:14px;padding:10px 14px}
+.found p{margin:0 0 6px}
+.found p:last-child{margin:0}
