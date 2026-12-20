@@ -81,8 +81,17 @@ const nextOccasion = () => occasionsAll().find(o => daysUntil(o.date) >= 0);
 
 /* ---------------- matching and recommendations ---------------- */
 const itemTags = i => [...new Set([...(i.tags || []).filter(x => TAGS[x]), ...autoTags(i.title)])];
+// interests people typed themselves match on the words of the title
+function ownHits(p, ...titles) {
+  const toks = new Set(titles.flatMap(s => fold(s).split(/[^a-z0-9]+/).filter(Boolean)));
+  return p.interests.filter(x => {
+    if (TAGS[x]) return false;
+    const w = words(x).length ? words(x) : fold(x).split(/[^a-z0-9]+/).filter(Boolean);
+    return w.length && w.every(k => toks.has(k) || [...toks].some(y => Math.min(k.length, y.length) > 3 && (y.startsWith(k) || k.startsWith(y))));
+  });
+}
 function matchScore(p, tags, price, title) {
-  const hits = tags.filter(x => p.interests.includes(x));
+  const hits = [...tags.filter(x => p.interests.includes(x)), ...ownHits(p, title)];
   let s = hits.length * 3;
   if (tags.includes('toys')) s += ['baby', 'kid'].includes(p.age_group) ? 2 : -3;
   if (price != null && p.budget != null) s += price <= p.budget ? 1 : -2;
@@ -100,7 +109,7 @@ function recommend(pid) {
   const day = isoD(new Date());
   const all = IDEAS.filter(x => !p.age_group || x.ages.includes(AGE[p.age_group]))
     .map(x => {
-      const hits = x.tags.filter(tg => p.interests.includes(tg));
+      const hits = [...x.tags.filter(tg => p.interests.includes(tg)), ...ownHits(p, x.en, x.fr)];
       let s = hits.length * 3 + (x.seasons.includes(ss) ? 1 : 0);
       if (p.budget != null) s += x.min <= p.budget ? 1 : -3;
       if (known.some(k => similar(k, x.en) || similar(k, x.fr))) s -= 20;
@@ -166,8 +175,8 @@ $('#dlgCancel').addEventListener('click', () => $('#dlg').close());
 $('#dlg').addEventListener('close', () => { S.photo = null; dlgSubmit = null; $('#dlg').classList.remove('side'); });
 
 const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
-const tagToggles = (name, selected) => `<div class="toggles">${Object.keys(TAGS).map(id =>
-  `<label class="tog"><input type="checkbox" name="${name}" value="${id}"${selected.includes(id) ? ' checked' : ''}><span>${esc(tagLabel(id, getLang()))}</span></label>`).join('')}</div>`;
+const tagToggles = (name, selected) => `<div class="toggles">${[...Object.keys(TAGS), ...selected.filter(x => !TAGS[x])].map(id =>
+  `<label class="tog"><input type="checkbox" name="${name}" value="${esc(id)}"${selected.includes(id) ? ' checked' : ''}><span>${esc(tagLabel(id, getLang()))}</span></label>`).join('')}</div>`;
 const checked = name => [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(x => x.value);
 const peopleOpts = (sel, extra = []) => opts([...extra, ...S.people.map(p => [p.id, p.id === S.me ? t('meName', { name: p.name }) : p.name])], sel);
 
@@ -323,12 +332,13 @@ function profileChips(p) {
     p.city && `<span class="chip">${t('livesIn', { city: esc(p.city) })}</span>`,
     p.age_group && `<span class="chip">${t('age_' + p.age_group)}</span>`,
     p.birthday && `<span class="chip">${t('bornOn', { date: esc(parseD(p.birthday).toLocaleDateString(locale(), { day: 'numeric', month: 'long' })) })}</span>`,
-    ...p.interests.map(x => `<span class="chip int">${esc(tagLabel(x, l))}</span>`),
+    ...p.interests.map(x => `<span class="chip int">${esc(tagLabel(x, l))}${canManage(p.id) ? `<button type="button" class="x" data-act="dropInterest" data-id="${esc(p.id)}" data-v="${esc(x)}" aria-label="${esc(t('remove') + ' ' + tagLabel(x, l))}">×</button>` : ''}</span>`),
+    canManage(p.id) && `<button type="button" class="chip add" data-act="addInterest" data-id="${esc(p.id)}">+ ${t('addInterest')}</button>`,
     p.sizes && `<span class="chip">${t('sizes')}: ${esc(p.sizes)}</span>`,
     p.dislikes && `<span class="chip no">${t('notFor')}: ${esc(p.dislikes)}</span>`,
     p.budget != null && `<span class="chip">${t('budgetAbout', { b: money(p.budget) })}</span>`
-  ].filter(Boolean).join('');
-  return chips || `<span class="note">${t('emptyProfile')}</span>`;
+  ].filter(Boolean);
+  return (chips.some(c => c.startsWith('<span')) ? '' : `<span class="note">${t('emptyProfile')}</span>`) + chips.join('');
 }
 
 function viewPerson(pid) {
@@ -951,15 +961,34 @@ function profileDialog(pid) {
       <label>${t('budget')} <input id="pBudget" type="number" min="0" step="1" value="${p.budget ?? ''}"></label>
     </div>
     <datalist id="pCities">${cities().map(c => `<option value="${esc(c)}">`).join('')}</datalist>
-    <fieldset><legend>${t('interestsLabel')}</legend>${tagToggles('ptag', p.interests)}</fieldset>
+    <fieldset id="pInts"><legend>${t('interestsLabel')}</legend><p class="note">${t('interestsHint')}</p>${tagToggles('ptag', p.interests)}
+      <div class="inline"><input id="pNew" maxlength="40" list="pKnown" placeholder="${t('interestPh')}" aria-label="${t('addInterest')}" autocomplete="off"><button type="button" id="pAdd" class="btn ghost small">${t('add')}</button></div>
+      <datalist id="pKnown">${[...new Set(S.people.flatMap(x => x.interests).filter(x => !TAGS[x]))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></fieldset>
     <label>${t('sizes')} <input id="pSizes" maxlength="200" value="${esc(p.sizes || '')}" placeholder="${t('sizesPh')}"></label>
     <label>${t('dislikes')} <input id="pDislikes" maxlength="300" value="${esc(p.dislikes || '')}" placeholder="${t('dislikesPh')}"></label>`,
-  async () => (await act('save_profile', {
+  async () => { addOwn(); return (await act('save_profile', {
     p_person: pid, p_name: $('#pName').value, p_birthday: $('#pBday').value || null, p_city: $('#pCity').value,
     p_age_group: $('#pAge').value, p_interests: checked('ptag'), p_sizes: $('#pSizes').value, p_dislikes: $('#pDislikes').value,
     p_budget: num($('#pBudget').value)
-  }, t('saved'))) !== false);
+  }, t('saved'))) !== false; });
+  // "vélo, Japon": ticks the built-in one when it exists, else adds a new one, already ticked
+  const addOwn = () => {
+    for (const raw of $('#pNew').value.split(/[,;]/)) {
+      const v = raw.trim().replace(/\s+/g, ' '); if (!v) continue;
+      const boxes = [...document.querySelectorAll('input[name="ptag"]')];
+      const same = boxes.find(b => [b.value, tagLabel(b.value, 'en'), tagLabel(b.value, 'fr')].some(x => fold(x) === fold(v)));
+      if (same) { same.checked = true; continue; }
+      const l = document.createElement('label'); l.className = 'tog';
+      l.innerHTML = `<input type="checkbox" name="ptag" value="${esc(v)}" checked><span>${esc(v)}</span>`;
+      $('#pInts .toggles').append(l);
+    }
+    $('#pNew').value = '';
+  };
+  $('#pAdd').addEventListener('click', () => { addOwn(); $('#pNew').focus(); });
+  $('#pNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOwn(); } });
 }
+const dropInterest = (p, x) => act('save_profile', { p_person: p.id, p_name: p.name, p_birthday: p.birthday, p_city: p.city, p_age_group: p.age_group,
+  p_interests: p.interests.filter(i => i !== x), p_sizes: p.sizes, p_dislikes: p.dislikes, p_budget: p.budget }, t('interestGone', { name: tagLabel(x, getLang()) }));
 
 function chipDialog(i) {
   const share = myShare(i);
@@ -1052,6 +1081,8 @@ $('#view').addEventListener('click', e => {
     case 'given': return confirmTwice(b, t('sureGiven'), () => act('mark_given', { p_id: id, p_date: isoD(new Date()) }, t('givenToast')));
     case 'assign': return act('assign', { p_id: id, p_recipient: b.dataset.p }, t('assigned', { name: nameOf(b.dataset.p) }));
     case 'profile': return profileDialog(id);
+    case 'addInterest': profileDialog(id); $('#pInts').scrollIntoView({ block: 'center' }); return $('#pNew').focus({ preventScroll: true });
+    case 'dropInterest': return P(id) && dropInterest(P(id), b.dataset.v);
     case 'moreRecs': S.recOffset += 6; return renderRecs();
     case 'ai': return askAi(id);
     case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
