@@ -1,4 +1,4 @@
--- Family wishlist database (version 5)
+-- Family wishlist database (version 6)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
 -- Before the first run, change the family code on the LAST line.
 --
@@ -137,6 +137,9 @@ create table if not exists public.wl_series (
   archived    boolean not null default false,
   created_at  timestamptz not null default now()
 );
+-- author (added in version 6)
+alter table public.wl_series add column if not exists author text check (author is null or char_length(author) <= 100);
+drop function if exists public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[]);
 -- volumes somebody is giving; never shown to the collector
 create table if not exists public.wl_series_gifts (
   series_id  uuid not null references public.wl_series(id) on delete cascade,
@@ -321,7 +324,7 @@ begin
             )), '[]'::jsonb),
     'series', coalesce((select jsonb_agg(
         jsonb_build_object(
-          'id', s.id, 'person_id', s.person_id, 'added_by_id', s.added_by_id, 'title', s.title, 'url', s.url,
+          'id', s.id, 'person_id', s.person_id, 'added_by_id', s.added_by_id, 'title', s.title, 'author', s.author, 'url', s.url,
           'image_url', s.image_url, 'price', s.price, 'notes', s.notes, 'total', s.total, 'running', s.running,
           'owned', s.owned, 'ordered', s.ordered, 'archived', s.archived,
           'gifts', case when s.person_id = me then '[]'::jsonb else
@@ -513,19 +516,20 @@ $$;
 
 create or replace function public.wl_save_series(
   p_id uuid, p_person uuid, p_title text, p_url text, p_image_url text, p_price numeric, p_notes text,
-  p_total int, p_running boolean, p_owned int[], p_ordered int[]
+  p_total int, p_running boolean, p_owned int[], p_ordered int[],
+  p_author text default null      -- null: keep it as it is, '': none
 ) returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); v uuid; o int[] := wl_volumes(p_owned, p_total);
 begin
   if p_id is null then
-    insert into wl_series (person_id, added_by_id, title, url, image_url, price, notes, total, running, owned, ordered)
-    values (p_person, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
+    insert into wl_series (person_id, added_by_id, title, author, url, image_url, price, notes, total, running, owned, ordered)
+    values (p_person, me, btrim(p_title), nullif(btrim(p_author), ''), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), p_total, coalesce(p_running, false), o, wl_volumes(p_ordered, p_total, o))
     returning id into v;
   else
     if not wl_can_edit_series(p_id, me) then raise exception 'not_allowed'; end if;
     -- the collector stays the same: moving it would show them who reserved what
-    update wl_series s set title = btrim(p_title), url = nullif(btrim(p_url), ''), image_url = nullif(btrim(p_image_url), ''),
+    update wl_series s set title = btrim(p_title), author = case when p_author is null then s.author else nullif(btrim(p_author), '') end, url = nullif(btrim(p_url), ''), image_url = nullif(btrim(p_image_url), ''),
       price = p_price, notes = nullif(btrim(p_notes), ''), total = p_total, running = coalesce(p_running, false),
       owned = o, ordered = wl_volumes(p_ordered, p_total, o)
     where s.id = p_id returning s.id into v;
@@ -678,7 +682,7 @@ grant execute on function
   public.wl_set_purchased(uuid, boolean),
   public.wl_mark_given(uuid, date),
   public.wl_add_history(uuid, text, date, uuid, text),
-  public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[]),
+  public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[], text),
   public.wl_set_volume(uuid, int, text),
   public.wl_delete_series(uuid),
   public.wl_claim_volume(uuid, int, boolean),
