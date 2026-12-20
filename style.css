@@ -225,3 +225,6 @@ button.vol:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
 .draft img{width:72px;height:72px;object-fit:cover;border-radius:10px}
 .draft .note,.draft .warn{margin:0}
 .draft .tag{justify-self:start}
+#dlg #dlgBody label.check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+#dlg #dlgBody label.check[hidden]{display:none}
+#dlg #dlgBody label.check input{width:auto;margin:0}
