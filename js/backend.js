@@ -107,9 +107,9 @@ function demo() {
       I(jo, lea, 'Bird feeder', 25, 2, { given_at: `${y - 1}-12-25`, given_by_id: lea.id, occasion_id: null, purchased: true })
     ];
     const series = [
-      { id: uid(), person_id: lea.id, added_by_id: lea.id, title: 'One Piece', url: null, image_url: null, price: 7, notes: null, total: 110, running: true,
+      { id: uid(), person_id: lea.id, added_by_id: lea.id, title: 'One Piece', author: 'Eiichirō Oda', url: null, image_url: null, price: 7, notes: null, total: 110, running: true,
         owned: Array.from({ length: 24 }, (_, i) => i + 1), ordered: [25, 26], archived: false, gifts: [{ volume: 27, person_id: mum.id, purchased: false }] },
-      { id: uid(), person_id: dad.id, added_by_id: dad.id, title: 'Blacksad', url: null, image_url: null, price: 16, notes: 'Hardcover, in French', total: 7, running: true,
+      { id: uid(), person_id: dad.id, added_by_id: dad.id, title: 'Blacksad', author: 'Juan Díaz Canales, Juanjo Guarnido', url: null, image_url: null, price: 16, notes: 'Hardcover, in French', total: 7, running: true,
         owned: [1, 2, 4], ordered: [3], archived: false, gifts: [] }
     ];
     return { people, series, occasions: [xmas], items, config: { platforms: ['amazon', 'etsy', 'fnac', 'vinted', 'decathlon', 'local'], cities: ['Paris', 'Barcelona', 'Lyon'] } };
@@ -156,7 +156,7 @@ function demo() {
   const fns = {
     save_series(d, me, a) {
       const owned = vols(a.p_owned, a.p_total);
-      const f = { title: trim(a.p_title), url: trim(a.p_url), image_url: trim(a.p_image_url), price: a.p_price, notes: trim(a.p_notes),
+      const f = { title: trim(a.p_title), author: trim(a.p_author), url: trim(a.p_url), image_url: trim(a.p_image_url), price: a.p_price, notes: trim(a.p_notes),
         total: a.p_total, running: !!a.p_running, owned, ordered: vols(a.p_ordered, a.p_total, owned) };
       if (a.p_id) { Object.assign(editable(d, me, a.p_id), f); return a.p_id; }
       const s = { id: uid(), person_id: a.p_person, added_by_id: me, archived: false, gifts: [], ...f };

@@ -540,6 +540,7 @@ function seriesCard(s) {
     ${safeImg(s.image_url) ? `<img class="photo" src="${esc(s.image_url)}" alt="" loading="lazy">` : ''}
     <div class="body">
       <h3>${title}</h3>
+      ${s.author ? `<p class="note author">${t('byAuthor', { name: esc(s.author) })}</p>` : ''}
       <div class="meta">${s.price != null ? `<span class="price">${t('perVol', { p: esc(money(s.price)) })}</span>` : ''}<span class="tag line">${t(s.running ? 'running' : 'finished')}</span>${flag}</div>
       <div class="vbar" role="img" aria-label="${esc(sum)}"><span class="owned" style="width:${pct(own)}%"></span><span class="ordered" style="width:${pct(ord)}%"></span><span class="gift" style="width:${pct(gift)}%"></span></div>
       <p class="vsum">${sum}</p>
@@ -577,6 +578,7 @@ function seriesDialog(s, pid) {
     <label>${t('collectionOf')} <select id="fFor"${s ? ' disabled' : ''}>${peopleOpts(who)}</select></label>
     <p id="fHint" class="note">${esc(noteFor(who))}</p>
     <label>${t('seriesName')} <input id="fTitle" maxlength="100" required value="${esc(s?.title || '')}" placeholder="${t('seriesPh')}"></label>
+    <label>${t('author')} <input id="vAuthor" maxlength="100" value="${esc(s?.author || '')}" placeholder="${t('authorPh')}" autocomplete="off"></label>
     <div class="two">
       <label>${t('volTotal')} <input id="vTotal" type="number" min="1" max="500" step="1" required inputmode="numeric" value="${s?.total ?? ''}"></label>
       <label>${t('volPrice')} <input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${s?.price ?? ''}"></label>
@@ -599,7 +601,7 @@ function seriesDialog(s, pid) {
     await volQueue;
     return (await act('save_series', { p_id: s?.id || null, p_person: $('#fFor').value, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
       p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_total: total, p_running: $('#vRun').checked,
-      p_owned: own, p_ordered: ord }, t(s ? 'saved' : 'added'))) !== false;
+      p_owned: own, p_ordered: ord, p_author: $('#vAuthor').value }, t(s ? 'saved' : 'added'))) !== false;
   });
   const showImg = () => { const u = S.photo?.url; $('#fImg').hidden = !u; $('#fImgDel').hidden = !u; if (u) $('#fImg').src = u; };
   showImg(); wirePhoto(showImg);
@@ -635,7 +637,8 @@ function quickDrafts(rows) {
     ${safeImg(x.image) ? `<img src="${esc(x.image)}" alt="">` : ''}
     <label>${t('forWhom')} <select class="qWho">${peopleOpts(x.person, x.volumes ? [['', t('quickChoose')]] : [['', t('openIdeaAnyone')]])}</select></label>
     <label>${t('whatIsIt')} <input class="qTitle" maxlength="${x.volumes ? 100 : 120}" value="${esc(x.title)}"></label>
-    <div class="two">${x.volumes ? `<label>${t('volHave')} <input class="qOwn" value="${esc(x.volumes)}"></label>
+    <div class="two">${x.volumes ? `<label>${t('author')} <input class="qAuthor" maxlength="100" placeholder="${t('authorPh')}"></label>
+      <label>${t('volHave')} <input class="qOwn" value="${esc(x.volumes)}"></label>
       <label>${t('volTotal')} <input class="qTotal" type="number" min="1" max="500"></label>` : ''}
       <label>${t(x.volumes ? 'volPrice' : 'price')} <input class="qPrice" type="number" min="0" step="0.01" value="${x.price ?? ''}"></label></div>
     ${x.volumes ? '' : `<label class="check qBoughtL"><input type="checkbox" class="qBought"${x.bought ? ' checked' : ''}> ${t('iBoughtIt')}</label>`}
@@ -672,7 +675,7 @@ function quickDrafts(rows) {
         const x = rows[+li.dataset.n], who = $('.qWho', li).value || null, title = $('.qTitle', li).value, price = num($('.qPrice', li).value);
         if ($('.qTotal', li)) {
           await api.call('save_series', { p_id: null, p_person: who, p_title: title, p_url: x.url, p_image_url: x.image || null, p_price: price, p_notes: null,
-            p_total: +$('.qTotal', li).value, p_running: false, p_owned: parseRanges($('.qOwn', li).value), p_ordered: [] });
+            p_total: +$('.qTotal', li).value, p_running: false, p_owned: parseRanges($('.qOwn', li).value), p_ordered: [], p_author: $('.qAuthor', li).value });
         } else {
           const host = x.url ? new URL(x.url).hostname : '', key = Object.keys(HOSTS).find(k => host.includes(k));
           const id = await api.call('save_item', { p_id: null, p_recipient: who, p_title: title, p_url: x.url, p_image_url: x.image || null, p_price: price, p_notes: null,
