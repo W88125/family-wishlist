@@ -106,10 +106,16 @@ function demo() {
       I(lea, jo, 'Watercolour set', 45, 2, { given_at: `${y - 1}-03-08`, given_by_id: jo.id, occasion_id: null, purchased: true }),
       I(jo, lea, 'Bird feeder', 25, 2, { given_at: `${y - 1}-12-25`, given_by_id: lea.id, occasion_id: null, purchased: true })
     ];
-    return { people, occasions: [xmas], items, config: { platforms: ['amazon', 'etsy', 'fnac', 'vinted', 'decathlon', 'local'], cities: ['Paris', 'Barcelona', 'Lyon'] } };
+    const series = [
+      { id: uid(), person_id: lea.id, added_by_id: lea.id, title: 'One Piece', url: null, image_url: null, price: 7, notes: null, total: 110, running: true,
+        owned: Array.from({ length: 24 }, (_, i) => i + 1), ordered: [25, 26], archived: false, gifts: [{ volume: 27, person_id: mum.id, purchased: false }] },
+      { id: uid(), person_id: dad.id, added_by_id: dad.id, title: 'Blacksad', url: null, image_url: null, price: 16, notes: 'Hardcover, in French', total: 7, running: true,
+        owned: [1, 2, 4], ordered: [3], archived: false, gifts: [] }
+    ];
+    return { people, series, occasions: [xmas], items, config: { platforms: ['amazon', 'etsy', 'fnac', 'vinted', 'decathlon', 'local'], cities: ['Paris', 'Barcelona', 'Lyon'] } };
   }
 
-  const load = () => store.get('demo') || (d => (store.set('demo', d), d))(seed());
+  const load = () => { const d = store.get('demo') || (x => (store.set('demo', x), x))(seed()); d.series ||= []; return d; };
   const save = d => store.set('demo', d);
   const meId = () => store.get('demoMe');
   const fail = code => { throw new Error(code); };
@@ -127,6 +133,9 @@ function demo() {
     return {
       me, config: d.config,
       people: d.people.slice().sort((a, b) => a.name.localeCompare(b.name)).map(({ pin, ...p }) => p),
+      series: d.series.filter(s => !s.archived || (s.person_id !== me && s.gifts.some(g => g.person_id === me)))
+        .map(s => ({ ...s, owned: [...s.owned], ordered: [...s.ordered], gifts: s.person_id === me ? [] : s.gifts.map(g => ({ ...g })).sort((a, b) => a.volume - b.volume) }))
+        .sort((a, b) => a.title.localeCompare(b.title)),
       occasions: d.occasions.slice().sort((a, b) => a.date.localeCompare(b.date)),
       items: visible.map(i => {
         const secret = i.recipient_id === me && !i.given_at;
@@ -136,7 +145,53 @@ function demo() {
     };
   }
 
+  const vols = (list, total, except = []) => [...new Set(list || [])].filter(v => v >= 1 && v <= total && !except.includes(v)).sort((a, b) => a - b);
+  const editable = (d, me, id) => {
+    const s = d.series.find(x => x.id === id && !x.archived);
+    if (!s || !(s.person_id === me || s.added_by_id === me || canManage(d, s.person_id))) fail('not_allowed');
+    return s;
+  };
+  const dropEmpty = d => { d.series = d.series.filter(s => !s.archived || s.gifts.length); };
+
   const fns = {
+    save_series(d, me, a) {
+      const owned = vols(a.p_owned, a.p_total);
+      const f = { title: trim(a.p_title), url: trim(a.p_url), image_url: trim(a.p_image_url), price: a.p_price, notes: trim(a.p_notes),
+        total: a.p_total, running: !!a.p_running, owned, ordered: vols(a.p_ordered, a.p_total, owned) };
+      if (a.p_id) { Object.assign(editable(d, me, a.p_id), f); return a.p_id; }
+      const s = { id: uid(), person_id: a.p_person, added_by_id: me, archived: false, gifts: [], ...f };
+      d.series.push(s); return s.id;
+    },
+    set_volume(d, me, { p_id, p_volume, p_status }) {
+      const s = editable(d, me, p_id);
+      for (const k of ['owned', 'ordered']) s[k] = vols([...s[k].filter(v => v !== p_volume), ...(k === p_status ? [p_volume] : [])], s.total);
+    },
+    delete_series(d, me, { p_id }) {
+      const s = editable(d, me, p_id);
+      if (s.gifts.some(g => g.person_id !== me)) s.archived = true; else d.series = d.series.filter(x => x !== s);
+    },
+    claim_volume(d, me, { p_id, p_volume, p_claim }) {
+      const s = d.series.find(x => x.id === p_id);
+      if (p_claim) {
+        if (!s || s.person_id === me || s.archived || p_volume < 1 || p_volume > s.total || [...s.owned, ...s.ordered].includes(p_volume)
+          || s.gifts.some(g => g.volume === p_volume)) fail('already_claimed');
+        s.gifts.push({ volume: p_volume, person_id: me, purchased: false });
+      } else if (s) { s.gifts = s.gifts.filter(g => !(g.volume === p_volume && g.person_id === me)); dropEmpty(d); }
+    },
+    volume_purchased(d, me, { p_id, p_volume, p_value }) {
+      const g = d.series.find(x => x.id === p_id)?.gifts.find(x => x.volume === p_volume && x.person_id === me);
+      if (g) g.purchased = p_value;
+    },
+    volume_given(d, me, { p_id, p_volume, p_date }) {
+      const s = d.series.find(x => x.id === p_id), g = s?.gifts.find(x => x.volume === p_volume && x.person_id === me);
+      if (!g) fail('not_allowed');
+      const hid = fns.add_history(d, me, { p_recipient: s.person_id, p_title: s.title + ' #' + p_volume, p_given_at: p_date });
+      Object.assign(d.items.find(i => i.id === hid), { price: s.price, image_url: s.image_url });
+      s.total = Math.max(s.total, p_volume);
+      s.gifts = s.gifts.filter(x => x !== g);
+      s.owned = vols([...s.owned, p_volume], s.total); s.ordered = s.ordered.filter(v => v !== p_volume);
+      dropEmpty(d);
+    },
     add_member(d, me, { p_name }) {
       const n = trim(p_name); if (!n) fail('name_required');
       if (d.people.some(p => p.name.toLowerCase() === n.toLowerCase())) fail('name_taken');

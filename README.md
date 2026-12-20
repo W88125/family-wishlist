@@ -7,6 +7,7 @@ A small website where the family keeps gift lists, for themselves and for each o
 - **Lists for everyone.** Gifts have a link, photo, price, how much it's wanted, an occasion, where to buy it and interests.
 - **Surprises stay secret.** You never see who claimed or chipped in on your gifts, nor ideas others added for you, until the gift is given.
 - **Private or visible.** Each idea has a switch. For someone else, private hides it from them; visible lets them see it, but never who is getting it. On your own list or among open ideas, private means only you see it.
+- **Book and comic series.** One card per series, with a progress bar for volumes owned and ordered. Family members can reserve a missing volume; the collector never sees it until it is given.
 - **Group gifts.** Several people chip in on one gift, with a progress bar.
 - **Occasions and countdown.** Christmas, anniversaries and everyone's birthday (from their profile), with a countdown in the header.
 - **History.** Given gifts move to a shared history, and you can add gifts from past years. Adding something too close to a past gift shows a warning.

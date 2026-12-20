@@ -191,3 +191,28 @@ dialog h2{font-size:26px}
 .selBar button:disabled{opacity:.45;cursor:default}
 .pick{align-self:flex-start}
 .card:has(.pick input:checked){border-color:var(--band)}
+
+/* book and comic series */
+.series{margin:0 0 26px}
+.series>h3{font-size:24px;margin:0}
+.series>.note{margin:4px 0 12px}
+.vbar{display:flex;height:16px;border-radius:999px;background:var(--soft);overflow:hidden;border:1.5px solid var(--line)}
+.vbar span{display:block;height:100%}
+.vbar .owned{background:var(--band2)}
+.vbar .ordered{background:repeating-linear-gradient(45deg,var(--band2) 0 5px,transparent 5px 10px)}
+.vbar .gift{background:var(--band)}
+.vsum{margin:0;font-weight:700}
+.serie .note{margin:0;overflow-wrap:anywhere}
+.vols summary{cursor:pointer;font-weight:700;min-height:32px}
+.volGrid{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:260px;overflow:auto;padding:3px}
+.vol{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:40px;min-height:36px;padding:2px 8px;border:2px solid var(--line);border-radius:10px;background:none;color:inherit;font:700 14px Nunito,sans-serif}
+.vol i{font-style:normal;font-size:12px}
+button.vol{cursor:pointer}
+button.vol:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+.vol.missing{border-style:dashed}
+.vol.owned{background:var(--soft);border-color:var(--band2)}
+.vol.ordered{border-color:var(--band2)}
+.vol.gift{border-color:var(--band)}
+.volGifts{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.volGifts li{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.volGifts .warn{margin:0}

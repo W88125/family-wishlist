@@ -14,7 +14,7 @@ const store = {
 };
 
 const S = {
-  me: null, people: [], items: [], occasions: [], config: {},
+  me: null, people: [], items: [], series: [], openSer: {}, occasions: [], config: {},
   view: store.get('view'), shopCity: store.get('shopCity') || '',
   f: { q: '', sort: 'priority', occ: '', shop: '', city: '', avail: false },
   histPerson: '', recOffset: 0, ai: {}, photo: null
@@ -132,7 +132,7 @@ function show(screen) {
 }
 
 function applyState(st) {
-  Object.assign(S, { me: st.me, people: st.people, items: st.items, occasions: st.occasions, config: st.config || {} });
+  Object.assign(S, { me: st.me, people: st.people, items: st.items, series: st.series || [], occasions: st.occasions, config: st.config || {} });
 }
 async function reload() {
   const st = await api.state();
@@ -186,7 +186,8 @@ function renderHeader() {
 
 function renderTabs() {
   const others = S.people.filter(p => p.id !== S.me);
-  const toBuy = S.items.filter(i => !i.given_at && !i.archived && (i.claimed_by_id === S.me || myShare(i)) && !i.purchased).length;
+  const toBuy = S.items.filter(i => !i.given_at && !i.archived && (i.claimed_by_id === S.me || myShare(i)) && !i.purchased).length
+    + S.series.filter(s => !s.archived).reduce((n, s) => n + myVols(s).filter(g => !g.purchased).length, 0);
   const pool = S.items.filter(i => !i.recipient_id && !i.given_at).length;
   const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', t('family')]];
   $('#tabs').innerHTML = tabs.map(([id, label, c]) =>
@@ -339,9 +340,11 @@ function viewPerson(pid) {
       <h2>${mine ? t('yourList') : t('listOf', { name: esc(p.name) })}</h2>
       <p class="note">${mine ? t('noteMine') : p.linked ? t('noteOther', { name: esc(p.name) }) : t('noteManaged', { name: esc(p.name) })}</p>
     </div>
-    <button type="button" class="btn" data-act="add" data-for="${esc(pid)}">${t('addIdea')}</button>
+    <div class="row"><button type="button" class="btn" data-act="add" data-for="${esc(pid)}">${t('addIdea')}</button>
+      <button type="button" class="btn ghost" data-act="addSeries" data-for="${esc(pid)}">${t('addSeries')}</button></div>
   </div>
   <div class="profile">${profileChips(p)}${canManage(pid) ? `<button type="button" class="link" data-act="profile" data-id="${esc(pid)}">${t('editProfile')}</button>` : ''}</div>
+  ${viewSeries(pid)}
   <div class="tools">
     <input id="q" type="search" placeholder="${t('search')}" aria-label="${t('search')}" value="${esc(f.q)}">
     <select id="sort" aria-label="${t('sortLabel')}">${opts([['priority', t('sortPrio')], ['new', t('sortNew')], ['cheap', t('sortCheap')], ['dear', t('sortDear')]], f.sort)}</select>
@@ -464,16 +467,141 @@ function viewShopping() {
   const rows = S.items.filter(i => !i.given_at && (i.claimed_by_id === S.me || myShare(i)));
   const live = rows.filter(i => !i.archived);
   const cost = i => (myShare(i) ? +myShare(i).amount : +(i.price || 0));
-  const total = live.reduce((s, i) => s + cost(i), 0);
-  const spent = live.filter(i => i.purchased).reduce((s, i) => s + cost(i), 0);
-  const groups = [...new Set(rows.map(i => i.recipient_id))].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  let total = live.reduce((s, i) => s + cost(i), 0);
+  let spent = live.filter(i => i.purchased).reduce((s, i) => s + cost(i), 0);
+  const ser = S.series.filter(s => myVols(s).length);
+  const vg = ser.filter(s => !s.archived).flatMap(s => myVols(s).map(g => ({ ...g, price: +(s.price || 0) })));
+  const vSum = l => l.reduce((n, g) => n + g.price, 0);
+  const groups = [...new Set([...rows.map(i => i.recipient_id), ...ser.map(s => s.person_id)])].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  total += vSum(vg); spent += vSum(vg.filter(g => g.purchased));
   return `
   <div class="listHead"><div><h2>${t('myShopping')}</h2><p class="note">${t('shoppingNote')}</p></div></div>
-  ${rows.length ? `<div class="summary">
-    <span><b>${live.length}</b>${t('giftsToGive')}</span><span><b>${live.filter(i => i.purchased).length}</b>${t('boughtLower')}</span>
+  ${rows.length || ser.length ? `<div class="summary">
+    <span><b>${live.length + vg.length}</b>${t('giftsToGive')}</span><span><b>${live.filter(i => i.purchased).length + vg.filter(g => g.purchased).length}</b>${t('boughtLower')}</span>
     <span><b>${esc(money(total) || '–')}</b>${t('planned')}</span><span><b>${esc(money(total - spent) || '–')}</b>${t('leftToSpend')}</span></div>` : ''}
-  <div class="grid">${groups.map(g => `<h3 class="group">${t('forName', { name: esc(nameOf(g)) })}</h3>` + rows.filter(i => i.recipient_id === g).map(i => card(i)).join('')).join('')
+  <div class="grid">${groups.map(g => `<h3 class="group">${t('forName', { name: esc(nameOf(g)) })}</h3>` + rows.filter(i => i.recipient_id === g).map(i => card(i)).join('') + ser.filter(s => s.person_id === g).map(seriesCard).join('')).join('')
     || `<div class="empty">${mascot(season())}<h3>${t('shoppingEmpty')}</h3><p>${t('shoppingEmptyHint')}</p></div>`}</div>`;
+}
+
+/* ---------------- book and comic series ---------------- */
+const myVols = s => s.gifts.filter(g => g.person_id === S.me);
+const canEditSeries = s => !s.archived && (s.person_id === S.me || s.added_by_id === S.me || canManage(s.person_id));
+const volState = (s, n) => (s.owned.includes(n) ? 'owned' : s.ordered.includes(n) ? 'ordered' : s.gifts.some(g => g.volume === n) ? 'gift' : 'missing');
+// [1,2,3,5] <-> "1-3, 5"
+function ranges(list) {
+  const out = [];
+  for (const n of list) { const l = out[out.length - 1]; if (l && n === l[1] + 1) l[1] = n; else out.push([n, n]); }
+  return out.map(([x, y]) => (x === y ? x : y === x + 1 ? `${x}, ${y}` : `${x}-${y}`)).join(', ');
+}
+function parseRanges(text) {       // null when it cannot be read
+  const out = new Set();
+  for (const part of text.replace(/\s*[-–—]\s*/g, '-').split(/[\s,;]+/).filter(Boolean)) {
+    const m = part.match(/^(\d{1,3})(?:-(\d{1,3}))?$/); if (!m) return null;
+    const x = +m[1], y = +(m[2] || m[1]); if (x < 1 || y < x) return null;
+    for (let n = x; n <= y; n++) out.add(n);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+function viewSeries(pid) {
+  const rows = S.series.filter(s => s.person_id === pid && !s.archived);
+  return rows.length ? `<section class="series"><h3>${t('seriesTitle')}</h3><p class="note">${t(pid === S.me ? 'seriesNoteMine' : 'seriesNoteOther', { name: esc(nameOf(pid)) })}</p>
+    <div class="grid">${rows.map(seriesCard).join('')}</div></section>` : '';
+}
+const VOL_ICON = { owned: '✓', ordered: '🚚', gift: '🎁', missing: '' };
+function seriesCard(s) {
+  const id = esc(s.id), mine = s.person_id === S.me;
+  const all = Array.from({ length: s.total }, (_, i) => i + 1), by = k => all.filter(n => volState(s, n) === k);
+  const own = by('owned').length, ord = by('ordered').length, gift = by('gift').length, missing = by('missing');
+  const pct = n => n / s.total * 100;
+  const sum = [t('volOwned', { n: own, total: s.total }), ord && t('volOrdered', { n: ord }), gift && t('volGift', { n: gift })].filter(Boolean).join(' · ');
+  const title = s.url && /^https?:\/\//i.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>` : esc(s.title);
+  const chips = all.map(n => {
+    const st = volState(s, n), g = s.gifts.find(x => x.volume === n);
+    const label = esc(t('volN', { n }) + ': ' + (st === 'gift' ? t('xGets', { name: g.person_id === S.me ? t('you') : nameOf(g.person_id) }) : t('st_' + st)));
+    const inner = n + (VOL_ICON[st] && ` <i aria-hidden="true">${VOL_ICON[st]}</i>`);
+    return !s.archived && (mine || st === 'missing')
+      ? `<button type="button" class="vol ${st}" data-act="vol" data-id="${id}" data-n="${n}" aria-label="${label}" title="${label}">${inner}</button>`
+      : `<span class="vol ${st}" role="img" aria-label="${label}" title="${label}">${inner}</span>`;
+  }).join('');
+  const gifts = myVols(s).map(g => {
+    const got = !s.archived && [...s.owned, ...s.ordered].includes(g.volume);      // bought by the collector meanwhile
+    return `<li><b>${t('youGetVol', { n: g.volume })}</b>${got ? `<span class="warn">${t('volNowOwned', { name: esc(nameOf(s.person_id)) })}</span>` : ''}
+      ${s.archived ? '' : `<label class="check"><input type="checkbox" data-act="volBought" data-id="${id}" data-n="${g.volume}"${g.purchased ? ' checked' : ''}> ${t('bought')}</label>
+      <button type="button" class="btn ghost small" data-act="volGiven" data-id="${id}" data-n="${g.volume}">${t('markGiven')}</button>`}
+      <button type="button" class="link" data-act="volDrop" data-id="${id}" data-n="${g.volume}">${s.archived ? t('dismiss') : t('unclaim')}</button></li>`;
+  }).join('');
+  const links = missing.length && !s.archived ? searchLinks(`${s.title} ${t('volWord')} ${missing[0]}`, platforms(), P(s.person_id)?.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
+  const edit = canEditSeries(s) ? `<button type="button" class="link" data-act="editSeries" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="delSeries" data-id="${id}">${t('remove')}</button>` : '';
+  const flag = s.archived ? `<span class="tag gone">${t('removed')}</span>` : own === s.total ? `<span class="tag p1">${t(s.running ? 'upToDate' : 'complete')}</span>` : '';
+  return `<article class="card serie${s.archived ? ' gone' : ''}" data-series="${id}">
+    ${safeImg(s.image_url) ? `<img class="photo" src="${esc(s.image_url)}" alt="" loading="lazy">` : ''}
+    <div class="body">
+      <h3>${title}</h3>
+      <div class="meta">${s.price != null ? `<span class="price">${t('perVol', { p: esc(money(s.price)) })}</span>` : ''}<span class="tag line">${t(s.running ? 'running' : 'finished')}</span>${flag}</div>
+      <div class="vbar" role="img" aria-label="${esc(sum)}"><span class="owned" style="width:${pct(own)}%"></span><span class="ordered" style="width:${pct(ord)}%"></span><span class="gift" style="width:${pct(gift)}%"></span></div>
+      <p class="vsum">${sum}</p>
+      ${missing.length && own + ord ? `<p class="note">${t('volMissing', { list: ranges(missing) })}</p>` : ''}
+      ${s.notes ? `<p class="notes">${esc(s.notes)}</p>` : ''}
+      <details class="vols" data-ser="${id}"${S.openSer[s.id] ?? s.total <= 30 ? ' open' : ''}><summary>${t('volumes')}</summary>
+        ${s.archived ? '' : `<p class="note">${t(mine ? 'volHintMine' : 'volHintOther')}</p>`}<div class="volGrid">${chips}</div></details>
+      ${gifts ? `<ul class="volGifts">${gifts}</ul>` : ''}
+      ${links.length ? `<details class="where"><summary>${t('whereVol', { n: missing[0] })}</summary><p>${links.map(l => `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : ''}
+      ${edit ? `<div class="foot">${edit}</div>` : ''}
+    </div></article>`;
+}
+// own volumes change on screen at once; saving follows in order, so quick taps never overtake each other
+const NEXT_VOL = { missing: 'ordered', ordered: 'owned', owned: 'missing' };
+let volQueue = Promise.resolve();
+function tapVolume(s, n) {
+  const st = NEXT_VOL[volState(s, n)];
+  for (const k of ['owned', 'ordered']) s[k] = [...s[k].filter(v => v !== n), ...(k === st ? [n] : [])].sort((x, y) => x - y);
+  const card = document.querySelector(`[data-series="${CSS.escape(s.id)}"]`);
+  if (card) {
+    const top = card.querySelector('.volGrid').scrollTop;
+    card.outerHTML = seriesCard(s);
+    const now = document.querySelector(`[data-series="${CSS.escape(s.id)}"]`);
+    now.querySelector('.volGrid').scrollTop = top;
+    now.querySelector(`[data-n="${n}"]`)?.focus({ preventScroll: true });
+  }
+  volQueue = volQueue.then(() => api.call('set_volume', { p_id: s.id, p_volume: n, p_status: st }))
+    .catch(async e => { fail(e); try { await reload(); } catch {} });
+}
+function seriesDialog(s, pid) {
+  S.photo = { url: s?.image_url || null, blob: null };
+  const noteFor = r => t('seriesFormNote', { name: r === S.me ? t('youLower') : nameOf(r) });
+  const who = s ? s.person_id : P(pid) ? pid : S.me;
+  openDialog(s ? t('editSeries') : t('addSeries'), `
+    <label>${t('collectionOf')} <select id="fFor"${s ? ' disabled' : ''}>${peopleOpts(who)}</select></label>
+    <p id="fHint" class="note">${esc(noteFor(who))}</p>
+    <label>${t('seriesName')} <input id="fTitle" maxlength="100" required value="${esc(s?.title || '')}" placeholder="${t('seriesPh')}"></label>
+    <div class="two">
+      <label>${t('volTotal')} <input id="vTotal" type="number" min="1" max="500" step="1" required inputmode="numeric" value="${s?.total ?? ''}"></label>
+      <label>${t('volPrice')} <input id="fPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${s?.price ?? ''}"></label>
+    </div>
+    <label class="check"><input id="vRun" type="checkbox"${s?.running ? ' checked' : ''}> ${t('volRunning')}</label>
+    <div class="two">
+      <label>${t('volHave')} <input id="vOwn" value="${s ? ranges(s.owned) : ''}" placeholder="1-12, 14" autocomplete="off"></label>
+      <label>${t('volOrd')} <input id="vOrd" value="${s ? ranges(s.ordered) : ''}" placeholder="13, 15" autocomplete="off"></label>
+    </div>
+    <p class="note">${t('volFormat')}</p>
+    <label>${t('link')}<span class="inline"><input id="fUrl" type="url" inputmode="url" value="${esc(s?.url || '')}" placeholder="https://..."><button type="button" id="fFill" class="btn ghost small">${t('fillFromLink')}</button></span></label>
+    <div class="photoRow"><img id="fImg" alt="" hidden><label class="btn ghost small filebtn">${t('addPhoto')}<input id="fPhoto" type="file" accept="image/*"></label><button type="button" id="fImgDel" class="link" hidden>${t('removePhoto')}</button></div>
+    <label>${t('notes')} <textarea id="fNotes" maxlength="500" rows="2" placeholder="${t('seriesNotesPh')}">${esc(s?.notes || '')}</textarea></label>`,
+  async () => {
+    const total = +$('#vTotal').value, own = parseRanges($('#vOwn').value), ord = parseRanges($('#vOrd').value);
+    if (!own || !ord) { toast(t('volBad')); return false; }
+    if ([...own, ...ord].some(n => n > total)) { toast(t('volTooHigh', { n: total })); return false; }
+    let image = S.photo?.url || null;
+    try { if (S.photo?.blob) image = await api.uploadPhoto(S.photo.blob); } catch (e) { fail(e); return false; }
+    await volQueue;
+    return (await act('save_series', { p_id: s?.id || null, p_person: $('#fFor').value, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
+      p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_total: total, p_running: $('#vRun').checked,
+      p_owned: own, p_ordered: ord }, t(s ? 'saved' : 'added'))) !== false;
+  });
+  const showImg = () => { const u = S.photo?.url; $('#fImg').hidden = !u; $('#fImgDel').hidden = !u; if (u) $('#fImg').src = u; };
+  showImg(); wirePhoto(showImg);
+  $('#fFor').addEventListener('change', () => { $('#fHint').textContent = noteFor($('#fFor').value); });
+  $('#fFill').addEventListener('click', () => fillFromLink(showImg, () => {}, () => {}));
 }
 
 /* ---------------- history ---------------- */
@@ -618,6 +746,9 @@ function itemDialog(item, preset = {}) {
   $('#fShop').addEventListener('change', () => { $('#fShopNameL').hidden = $('#fShop').value !== '__other'; });
   $('#fFill').addEventListener('click', () => fillFromLink(showImg, dup, autoTag));
   $('#fUrl').addEventListener('change', () => { if (!$('#fTitle').value.trim()) fillFromLink(showImg, dup, autoTag); });
+  wirePhoto(showImg);
+}
+function wirePhoto(showImg) {
   $('#fImgDel').addEventListener('click', () => { S.photo = { url: null, blob: null }; $('#fPhoto').value = ''; showImg(); });
   $('#fPhoto').addEventListener('change', async () => {
     const file = $('#fPhoto').files[0]; if (!file) return;
@@ -744,11 +875,19 @@ const confirmTwice = (b, label, fn) => {
 
 $('#view').addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
-  if (!b || b.tagName === 'SELECT' || b.dataset.act === 'bought' || b.dataset.act === 'pick') return;
+  if (!b || b.tagName === 'SELECT' || ['bought', 'pick', 'volBought'].includes(b.dataset.act)) return;
   const id = b.dataset.id, it = S.items.find(i => i.id === id);
+  const ser = S.series.find(s => s.id === id), vol = +b.dataset.n;
   switch (b.dataset.act) {
     case 'add': return itemDialog(null, { recipient: b.dataset.for || '' });
     case 'edit': return it && itemDialog(it);
+    case 'addSeries': return seriesDialog(null, b.dataset.for);
+    case 'editSeries': return ser && seriesDialog(ser);
+    case 'delSeries': return confirmTwice(b, t('sure'), () => act('delete_series', { p_id: id }, t('removedToast')));
+    case 'vol': if (!ser) return;
+      return ser.person_id === S.me ? tapVolume(ser, vol) : act('claim_volume', { p_id: id, p_volume: vol, p_claim: true }, t('volClaimed', { n: vol }));
+    case 'volDrop': return act('claim_volume', { p_id: id, p_volume: vol, p_claim: false });
+    case 'volGiven': return confirmTwice(b, t('sureGiven'), () => act('volume_given', { p_id: id, p_volume: vol, p_date: isoD(new Date()) }, t('givenToast')));
     case 'del': return confirmTwice(b, t('sure'), () => act('delete_item', { p_id: id }, t('removedToast')));
     case 'claim': return act('claim', { p_id: id, p_claim: true }, t('claimed'));
     case 'vis': {
@@ -803,6 +942,7 @@ $('#view').addEventListener('click', e => {
 $('#view').addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.act === 'pick') { el.checked ? S.sel.add(el.dataset.id) : S.sel.delete(el.dataset.id); return renderSelBar(); }
+  if (el.dataset.act === 'volBought') return act('volume_purchased', { p_id: el.dataset.id, p_volume: +el.dataset.n, p_value: el.checked });
   if (el.dataset.act === 'bought') return act('set_purchased', { p_id: el.dataset.id, p_value: el.checked });
   if (el.dataset.act === 'assignSel' && el.value) return act('assign', { p_id: el.dataset.id, p_recipient: el.value }, t('assigned', { name: nameOf(el.value) }));
   if (el.id === 'histPerson') { S.histPerson = el.value; return render(); }
@@ -810,6 +950,7 @@ $('#view').addEventListener('change', e => {
   if (el.id === 'themeSel') return setTheme(el.value);
   if (el.id === 'shopCitySel') { S.shopCity = el.value; store.set('shopCity', el.value); return render(); }
 });
+$('#view').addEventListener('toggle', e => { if (e.target.dataset?.ser) S.openSer[e.target.dataset.ser] = e.target.open; }, true);
 $('#view').addEventListener('input', e => {
   const el = e.target;
   if (!['q', 'sort', 'occ', 'shop', 'city', 'avail'].includes(el.id)) return;
