@@ -199,8 +199,10 @@ function render() {
   renderHeader();
   renderTabs();
   const v = S.view;
+  if (S.selView !== v) { S.sel = null; S.selView = v; }      // selecting ends when you leave the list
   $('#view').innerHTML = v === 'pool' ? viewPool() : v === 'shopping' ? viewShopping() : v === 'history' ? viewHistory() : v === 'family' ? viewFamily() : viewPerson(v);
   if (P(v)) { renderList(); renderRecs(); }
+  else if (v === 'pool') renderSelBar();
 }
 
 /* ---------------- gift card ---------------- */
@@ -270,6 +272,7 @@ function card(i, extra = '') {
   return `<article class="${cls}">
     ${safeImg(i.image_url) ? `<img class="photo" src="${esc(i.image_url)}" alt="" loading="lazy">` : ''}
     <div class="body">
+      ${S.sel && own && !i.archived && !i.given_at ? `<label class="check pick"><input type="checkbox" data-act="pick" data-id="${id}"${S.sel.has(i.id) ? ' checked' : ''}> ${t('pick')}</label>` : ''}
       <h3>${title}</h3>
       <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}${vis}</div>
       ${past ? `<p class="warn">${t('givenBefore', { title: esc(past.title), year: parseD(past.given_at).getFullYear() })}</p>` : ''}
@@ -278,6 +281,36 @@ function card(i, extra = '') {
       ${status || btns ? `<div class="foot">${status}${btns}</div>` : ''}
     </div>
   </article>`;
+}
+
+/* ---------------- several at once ---------------- */
+// only ideas you added can be switched; "select all" follows the filters and leaves bought gifts out
+const picks = () => [...document.querySelectorAll('#view [data-act="pick"]')].map(x => S.items.find(i => i.id === x.dataset.id)).filter(Boolean);
+function renderSelBar() {
+  const bar = $('#selBar'); if (!bar) return;
+  if (!S.sel) {
+    const mine = S.items.filter(i => (i.recipient_id || 'pool') === S.view && i.added_by_id === S.me && !i.given_at && !i.archived);
+    bar.className = 'selBar';
+    bar.innerHTML = mine.length > 1 ? `<button type="button" class="btn ghost small" data-act="selOn">${t('selectSeveral')}</button>` : '';
+    return;
+  }
+  const shown = picks(), all = shown.filter(i => !i.purchased);
+  S.sel = new Set(shown.filter(i => S.sel.has(i.id)).map(i => i.id));        // never act on something filtered out
+  const n = S.sel.size, full = all.length && all.every(i => S.sel.has(i.id));
+  bar.className = 'selBar on';
+  bar.innerHTML = `<b role="status">${t('nSelected', { n })}</b>
+    <button type="button" class="link" data-act="selAll">${t(full ? 'selectNone' : 'selectAll')}</button>
+    <button type="button" class="btn ghost small" data-act="selVis" data-v="0"${n ? '' : ' disabled'}>🔒 ${t('makePrivate')}</button>
+    <button type="button" class="btn ghost small" data-act="selVis" data-v="1"${n ? '' : ' disabled'}>👁 ${t('makeVisible')}</button>
+    <button type="button" class="link" data-act="selOff">${t('cancel')}</button>
+    ${shown.some(i => i.purchased) ? `<small class="note">${t('selBoughtNote')}</small>` : ''}`;
+}
+async function setVisibleMany(list, v) {
+  const res = await Promise.allSettled(list.map(i => api.call('set_visible', { p_id: i.id, p_visible: v })));
+  const bad = res.find(r => r.status === 'rejected');
+  S.sel = null;
+  try { await reload(); } catch (e) { return fail(e); }
+  if (bad) fail(bad.reason); else toast(t(v ? 'nowVisible' : 'nowPrivate', { n: list.length }));
 }
 
 /* ---------------- person view ---------------- */
@@ -317,6 +350,7 @@ function viewPerson(pid) {
     <select id="city" aria-label="${t('city')}">${opts(cityOpts, f.city)}</select>
     ${mine ? '' : `<label class="check"><input id="avail" type="checkbox"${f.avail ? ' checked' : ''}> ${t('notTaken')}</label>`}
   </div>
+  <div id="selBar" class="selBar"></div>
   <div id="list" class="grid"></div>
   <section class="recs">
     <div class="recHead">
@@ -357,6 +391,7 @@ function renderList() {
   $('#list').innerHTML = html || `<div class="empty">${mascot(season())}
     <h3>${any ? t('noMatch') : pid === S.me ? t('emptyMine') : t('emptyOther', { name })}</h3>
     <p>${any ? t('noMatchHint') : pid === S.me ? t('emptyMineHint') : t('emptyOtherHint', { name })}</p></div>`;
+  renderSelBar();
 }
 
 function renderRecs() {
@@ -420,6 +455,7 @@ function viewPool() {
   return `
   <div class="listHead"><div><h2>${t('openIdeas')}</h2><p class="note">${t('poolNote')}</p></div>
     <button type="button" class="btn" data-act="add" data-for="">${t('addOpenIdea')}</button></div>
+  <div id="selBar" class="selBar"></div>
   <div class="grid">${cards || `<div class="empty">${mascot(season())}<h3>${t('poolEmpty')}</h3><p>${t('poolEmptyHint')}</p></div>`}</div>`;
 }
 
@@ -707,7 +743,7 @@ const confirmTwice = (b, label, fn) => {
 
 $('#view').addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
-  if (!b || b.tagName === 'SELECT' || b.dataset.act === 'bought') return;
+  if (!b || b.tagName === 'SELECT' || b.dataset.act === 'bought' || b.dataset.act === 'pick') return;
   const id = b.dataset.id, it = S.items.find(i => i.id === id);
   switch (b.dataset.act) {
     case 'add': return itemDialog(null, { recipient: b.dataset.for || '' });
@@ -719,6 +755,20 @@ $('#view').addEventListener('click', e => {
       const go = () => act('set_visible', { p_id: id, p_visible: !it.visible }, visHint(it.recipient_id, !it.visible));
       const reveals = !it.visible && it.recipient_id && it.recipient_id !== S.me;   // cannot be unseen
       return reveals ? confirmTwice(b, t('visSure', { name: nameOf(it.recipient_id) }), go) : go();
+    }
+    case 'selOn': S.sel = new Set(); return render();
+    case 'selOff': S.sel = null; return render();
+    case 'selAll': {
+      const all = picks().filter(i => !i.purchased);
+      S.sel = all.every(i => S.sel.has(i.id)) ? new Set() : new Set([...S.sel, ...all.map(i => i.id)]);
+      document.querySelectorAll('#view [data-act="pick"]').forEach(x => { x.checked = S.sel.has(x.dataset.id); });
+      return renderSelBar();
+    }
+    case 'selVis': {
+      const v = b.dataset.v === '1', list = picks().filter(i => S.sel.has(i.id) && i.visible !== v);
+      if (!list.length) return toast(t('nothingToChange'));
+      const other = v && P(S.view) && S.view !== S.me;
+      return other ? confirmTwice(b, t('visSureN', { n: list.length, name: nameOf(S.view) }), () => setVisibleMany(list, v)) : setVisibleMany(list, v);
     }
     case 'unclaim': return act('claim', { p_id: id, p_claim: false });
     case 'chip': return it && chipDialog(it);
@@ -751,6 +801,7 @@ $('#view').addEventListener('click', e => {
 });
 $('#view').addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.act === 'pick') { el.checked ? S.sel.add(el.dataset.id) : S.sel.delete(el.dataset.id); return renderSelBar(); }
   if (el.dataset.act === 'bought') return act('set_purchased', { p_id: el.dataset.id, p_value: el.checked });
   if (el.dataset.act === 'assignSel' && el.value) return act('assign', { p_id: el.dataset.id, p_recipient: el.value }, t('assigned', { name: nameOf(el.value) }));
   if (el.id === 'histPerson') { S.histPerson = el.value; return render(); }

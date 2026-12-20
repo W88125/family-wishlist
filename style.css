@@ -183,3 +183,11 @@ dialog h2{font-size:26px}
 .vis.on{border-style:solid}
 .vis:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .visField .note{margin:8px 0 0}
+
+/* select several */
+.selBar{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 14px}
+.selBar.on{position:sticky;top:8px;z-index:5;background:var(--card);border:2px solid var(--band);border-radius:16px;padding:8px 14px;box-shadow:0 6px 20px rgb(0 0 0/.25)}
+.selBar .note{flex-basis:100%;margin:0}
+.selBar button:disabled{opacity:.45;cursor:default}
+.pick{align-self:flex-start}
+.card:has(.pick input:checked){border-color:var(--band)}
