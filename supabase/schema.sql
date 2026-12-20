@@ -1,4 +1,4 @@
--- Family wishlist database (version 3)
+-- Family wishlist database (version 4)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
 -- Before the first run, change the family code on the LAST line.
 --
@@ -13,6 +13,8 @@
 --  * Surprises are kept in the database: you never see who claimed or chipped
 --    in on your gifts, nor ideas that others added for you, until the gift has
 --    been given (then it shows in the shared history).
+--  * Each idea is private or visible. For someone else: private hides it from that
+--    person. On your own list or among open ideas: private means only you see it.
 --  * Family members who have not joined (kids, grandparents) are "managed":
 --    anyone in the family can edit their profile and list.
 
@@ -99,6 +101,16 @@ create table if not exists public.wl_items (
   given_by_id   uuid references public.wl_people(id) on delete set null,
   created_at    timestamptz not null default now()
 );
+
+-- private / visible (added in version 4; older ideas keep behaving as before)
+do $$ begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'wl_items' and column_name = 'visible') then
+    alter table public.wl_items add column visible boolean not null default true;
+    update public.wl_items set visible = false where recipient_id is not null and recipient_id <> added_by_id;
+  end if;
+end $$;
+drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid);
 
 create table if not exists public.wl_contrib (
   item_id    uuid not null references public.wl_items(id) on delete cascade,
@@ -259,7 +271,7 @@ begin
         jsonb_build_object(
           'id', i.id, 'recipient_id', i.recipient_id, 'added_by_id', i.added_by_id, 'title', i.title, 'url', i.url,
           'image_url', i.image_url, 'price', i.price, 'notes', i.notes, 'priority', i.priority, 'tags', i.tags,
-          'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived,
+          'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived, 'visible', i.visible,
           'given_at', i.given_at, 'created_at', i.created_at,
           'given_by_id', case when i.given_at is not null then i.given_by_id end,
           'claimed_by_id', case when i.recipient_id = me and i.given_at is null then null else i.claimed_by_id end,
@@ -271,7 +283,10 @@ begin
       from wl_items i
       where i.given_at is not null
          or (
-              not (coalesce(i.recipient_id = me, false) and i.added_by_id <> me)
+              (i.added_by_id = me or i.claimed_by_id = me
+               or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me)
+               or i.visible
+               or (i.recipient_id is not null and i.recipient_id <> me and i.recipient_id <> i.added_by_id))
               and (not i.archived or i.claimed_by_id = me
                    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me))
             )), '[]'::jsonb)
@@ -306,22 +321,24 @@ end $$;
 -- ---------- items ----------
 create or replace function public.wl_save_item(
   p_id uuid, p_recipient uuid, p_title text, p_url text, p_image_url text, p_price numeric,
-  p_notes text, p_priority int, p_tags text[], p_shop text, p_city text, p_occasion uuid
+  p_notes text, p_priority int, p_tags text[], p_shop text, p_city text, p_occasion uuid,
+  p_visible boolean default null      -- null: keep it as it is, or the usual default for a new idea
 ) returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); v uuid;
 begin
   if p_id is null then
-    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id)
+    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible)
     values (p_recipient, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), coalesce(p_priority, 2), coalesce(p_tags, '{}'),
-            nullif(btrim(p_shop), ''), nullif(btrim(p_city), ''), p_occasion)
+            nullif(btrim(p_shop), ''), nullif(btrim(p_city), ''), p_occasion,
+            coalesce(p_visible, p_recipient is null or p_recipient = me))
     returning id into v;
   else
     update wl_items i set
       recipient_id = p_recipient, title = btrim(p_title), url = nullif(btrim(p_url), ''),
       image_url = nullif(btrim(p_image_url), ''), price = p_price, notes = nullif(btrim(p_notes), ''),
       priority = coalesce(p_priority, 2), tags = coalesce(p_tags, '{}'), shop = nullif(btrim(p_shop), ''),
-      city = nullif(btrim(p_city), ''), occasion_id = p_occasion
+      city = nullif(btrim(p_city), ''), occasion_id = p_occasion, visible = coalesce(p_visible, i.visible)
     where i.id = p_id and i.added_by_id = me and not i.archived and i.given_at is null
     returning i.id into v;
     if v is null then raise exception 'not_allowed'; end if;
@@ -329,13 +346,23 @@ begin
   return v;
 end $$;
 
+create or replace function public.wl_set_visible(p_id uuid, p_visible boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); n int;
+begin
+  update wl_items i set visible = p_visible
+   where i.id = p_id and i.added_by_id = me and i.given_at is null and not i.archived;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'not_allowed'; end if;
+end $$;
+
 -- gift matching: anyone can hand an open idea to a person (it then becomes a surprise for them)
 create or replace function public.wl_assign(p_id uuid, p_recipient uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
-  update wl_items i set recipient_id = p_recipient
-   where i.id = p_id and i.recipient_id is null and i.given_at is null;
+  update wl_items i set recipient_id = p_recipient, visible = (p_recipient = i.added_by_id)
+   where i.id = p_id and i.recipient_id is null and i.given_at is null and (i.visible or i.added_by_id = me);
   get diagnostics n = row_count;
   if n = 0 then raise exception 'not_allowed'; end if;
 end $$;
@@ -493,7 +520,8 @@ grant execute on function
   public.wl_state(),
   public.wl_add_member(text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
-  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid),
+  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean),
+  public.wl_set_visible(uuid, boolean),
   public.wl_assign(uuid, uuid),
   public.wl_delete_item(uuid),
   public.wl_claim(uuid, boolean),
