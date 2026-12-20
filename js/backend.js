@@ -117,9 +117,12 @@ function demo() {
   const canManage = (d, pid) => { const p = d.people.find(x => x.id === pid); return p && (p.id === meId() || !p.linked); };
   const trim = s => (s == null ? null : String(s).trim() || null);
 
+  const shown = i => i.visible ?? (!i.recipient_id || i.recipient_id === i.added_by_id);
+
   function view(d, me) {
     const visible = d.items.filter(i => i.given_at || (
-      !(i.recipient_id === me && i.added_by_id !== me) &&
+      (i.added_by_id === me || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me) || shown(i)
+        || (i.recipient_id && i.recipient_id !== me && i.recipient_id !== i.added_by_id)) &&
       (!i.archived || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me))));
     return {
       me, config: d.config,
@@ -127,7 +130,7 @@ function demo() {
       occasions: d.occasions.slice().sort((a, b) => a.date.localeCompare(b.date)),
       items: visible.map(i => {
         const secret = i.recipient_id === me && !i.given_at;
-        return { ...i, claimed_by_id: secret ? null : i.claimed_by_id, purchased: secret ? false : i.purchased,
+        return { ...i, visible: shown(i), claimed_by_id: secret ? null : i.claimed_by_id, purchased: secret ? false : i.purchased,
           contributions: secret ? [] : i.contributions.map(c => ({ ...c })), given_by_id: i.given_at ? i.given_by_id : null };
       }).sort((a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at))
     };
@@ -154,7 +157,7 @@ function demo() {
     save_item(d, me, a) {
       const f = { recipient_id: a.p_recipient || null, title: trim(a.p_title), url: trim(a.p_url), image_url: trim(a.p_image_url),
         price: a.p_price, notes: trim(a.p_notes), priority: a.p_priority || 2, tags: a.p_tags || [], shop: trim(a.p_shop),
-        city: trim(a.p_city), occasion_id: a.p_occasion || null };
+        city: trim(a.p_city), occasion_id: a.p_occasion || null, visible: a.p_visible };
       if (!a.p_id) {
         const it = { id: uid(), added_by_id: me, claimed_by_id: null, purchased: false, archived: false, given_at: null, given_by_id: null,
           created_at: new Date().toISOString(), contributions: [], ...f };
@@ -164,10 +167,15 @@ function demo() {
       if (!it) fail('not_allowed');
       Object.assign(it, f); return it.id;
     },
+    set_visible(d, me, { p_id, p_visible }) {
+      const it = d.items.find(i => i.id === p_id && i.added_by_id === me && !i.archived && !i.given_at);
+      if (!it) fail('not_allowed');
+      it.visible = p_visible;
+    },
     assign(d, me, { p_id, p_recipient }) {
       const it = d.items.find(i => i.id === p_id && !i.recipient_id && !i.given_at);
       if (!it) fail('not_allowed');
-      it.recipient_id = p_recipient;
+      it.recipient_id = p_recipient; it.visible = p_recipient === it.added_by_id;
     },
     delete_item(d, me, { p_id }) {
       const it = d.items.find(i => i.id === p_id);

@@ -204,6 +204,10 @@ function render() {
 }
 
 /* ---------------- gift card ---------------- */
+// what private / visible means depends on whose list the idea is on (viewer = who added it)
+const visHint = (rid, visible) => !rid ? t(visible ? 'hintPool' : 'hintPrivate')
+  : rid === S.me ? t(visible ? 'hintMine' : 'hintPrivate')
+  : t(visible ? 'hintShown' : 'hintSecret', { name: nameOf(rid) });
 function card(i, extra = '') {
   const id = esc(i.id), forMe = i.recipient_id === S.me, own = i.added_by_id === S.me;
   const title = i.url && /^https?:\/\//i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title);
@@ -253,6 +257,9 @@ function card(i, extra = '') {
         <button type="button" class="btn ghost small" data-act="chip" data-id="${id}">${t('chipIn')}</button>`;
     }
   }
+  const forOther = i.recipient_id && i.recipient_id !== i.added_by_id;
+  const vis = own && !i.archived && !i.given_at ? `<button type="button" class="vis${i.visible ? ' on' : ''}" data-act="vis" data-id="${id}" aria-label="${t(i.visible ? 'visVisible' : 'visPrivate')}. ${esc(visHint(i.recipient_id, i.visible))}" title="${esc(visHint(i.recipient_id, i.visible))}">${i.visible ? '👁' : '🔒'} ${t(i.visible ? 'visVisible' : 'visPrivate')}</button>`
+    : forOther && i.visible && !forMe && !i.given_at ? `<span class="tag line">👁 ${t('visTo', { name: esc(nameOf(i.recipient_id)) })}</span>` : '';
   if (own && !i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="edit" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="del" data-id="${id}">${t('remove')}</button>`;
 
   const links = !i.given_at && !i.archived ? searchLinks(i.title, platforms(), i.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
@@ -264,7 +271,7 @@ function card(i, extra = '') {
     ${safeImg(i.image_url) ? `<img class="photo" src="${esc(i.image_url)}" alt="" loading="lazy">` : ''}
     <div class="body">
       <h3>${title}</h3>
-      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}</div>
+      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}${vis}</div>
       ${past ? `<p class="warn">${t('givenBefore', { title: esc(past.title), year: parseD(past.given_at).getFullYear() })}</p>` : ''}
       ${i.notes ? `<p class="notes">${esc(i.notes)}</p>` : ''}
       ${group}${where}${extra}
@@ -491,6 +498,7 @@ function viewFamily() {
 }
 
 /* ---------------- dialogs ---------------- */
+const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value === '1';
 function itemDialog(item, preset = {}) {
   const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: '', city: '', occasion_id: '' };
   const enabled = platforms();
@@ -500,7 +508,10 @@ function itemDialog(item, preset = {}) {
   let touchedTags = !!item || !!(preset.tags && preset.tags.length);
   openDialog(item ? t('editIdea') : t('addIdea'), `
     <label>${t('forWhom')} <select id="fFor">${peopleOpts(it.recipient_id || '', [['', t('openIdeaAnyone')]])}</select></label>
-    <p id="fHint" class="note"></p>
+    <fieldset class="visField"><legend>${t('visibility')}</legend><div class="toggles">
+      <label class="tog"><input type="radio" name="fvis" value="0"><span>🔒 ${t('visPrivate')}</span></label>
+      <label class="tog"><input type="radio" name="fvis" value="1"><span>👁 ${t('visVisible')}</span></label>
+    </div><p id="fHint" class="note" aria-live="polite"></p></fieldset>
     <label>${t('whatIsIt')} <input id="fTitle" maxlength="120" required value="${esc(it.title)}" placeholder="${t('titlePh')}"></label>
     <p id="fDup" class="warn" hidden></p>
     <label>${t('link')}<span class="inline"><input id="fUrl" type="url" inputmode="url" value="${esc(it.url || '')}" placeholder="https://..."><button type="button" id="fFill" class="btn ghost small">${t('fillFromLink')}</button></span></label>
@@ -533,19 +544,21 @@ function itemDialog(item, preset = {}) {
       p_id: item?.id || null, p_recipient: recipient, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
       p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_priority: +$('#fPrio').value,
       p_tags: tags, p_shop: shopSel === '__other' ? $('#fShopName').value : shopSel || null, p_city: $('#fCity').value,
-      p_occasion: occ && occ !== '__bday' ? occ : null
+      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis()
     };
     return (await act('save_item', args, item ? t('saved') : t('added'))) !== false;
   });
 
+  const setVis = v => { document.querySelector(`input[name="fvis"][value="${v ? 1 : 0}"]`).checked = true; };
+  setVis(item ? item.visible : !it.recipient_id || it.recipient_id === S.me);
+  document.querySelectorAll('input[name="fvis"]').forEach(x => x.addEventListener('change', () => hint()));
   const showImg = () => {
     const u = S.photo?.url;
     $('#fImg').hidden = !u; $('#fImgDel').hidden = !u;
     if (u) $('#fImg').src = u;
   };
   const hint = () => {
-    const r = $('#fFor').value;
-    $('#fHint').textContent = !r ? t('hintPool') : r === S.me ? t('hintMine') : t('hintSecret', { name: nameOf(r) });
+    $('#fHint').textContent = visHint($('#fFor').value || null, getVis());
   };
   const dup = () => {
     const r = $('#fFor').value, title = $('#fTitle').value.trim();
@@ -562,7 +575,8 @@ function itemDialog(item, preset = {}) {
     document.querySelectorAll('input[name="ftag"]').forEach(x => { x.checked = guess.includes(x.value); });
   };
   showImg(); hint(); dup();
-  $('#fFor').addEventListener('change', () => { hint(); dup(); });
+  // a new person gets the safe default again: surprises start private
+  $('#fFor').addEventListener('change', () => { const r = $('#fFor').value; setVis(!r || r === S.me); hint(); dup(); });
   $('#fTitle').addEventListener('input', () => { dup(); autoTag(); });
   document.querySelectorAll('input[name="ftag"]').forEach(x => x.addEventListener('change', () => { touchedTags = true; }));
   $('#fShop').addEventListener('change', () => { $('#fShopNameL').hidden = $('#fShop').value !== '__other'; });
@@ -700,6 +714,12 @@ $('#view').addEventListener('click', e => {
     case 'edit': return it && itemDialog(it);
     case 'del': return confirmTwice(b, t('sure'), () => act('delete_item', { p_id: id }, t('removedToast')));
     case 'claim': return act('claim', { p_id: id, p_claim: true }, t('claimed'));
+    case 'vis': {
+      if (!it) return;
+      const go = () => act('set_visible', { p_id: id, p_visible: !it.visible }, visHint(it.recipient_id, !it.visible));
+      const reveals = !it.visible && it.recipient_id && it.recipient_id !== S.me;   // cannot be unseen
+      return reveals ? confirmTwice(b, t('visSure', { name: nameOf(it.recipient_id) }), go) : go();
+    }
     case 'unclaim': return act('claim', { p_id: id, p_claim: false });
     case 'chip': return it && chipDialog(it);
     case 'unchip': return act('contribute', { p_id: id, p_amount: null });
