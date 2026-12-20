@@ -34,7 +34,7 @@ Open http://127.0.0.1:5173. With `config.js` left empty it runs in **demo mode**
 3. Open **Authentication → URL Configuration**. Set **Site URL** to your site's address, e.g. `https://<your-user>.github.io/family-wishlist/`, and add the same address under **Redirect URLs**.
 4. Open **Project Settings → API**. Copy the Project URL and the `anon` / `publishable` key into `config.js`. That key is meant to be public. The family code and the sign-in protect the data.
 
-Supabase's built-in email sender only allows a few sign-in emails per hour. If several people join at once and some get no email, wait an hour or add your own email sender under **Authentication → Emails → SMTP** (Resend and Brevo have free plans).
+**Required before inviting the family: add your own email sender.** Supabase's built-in sender only emails members of your Supabase organization, and only 2 messages an hour. Everyone else gets "Email address not authorized". Create a free account with an email service (Brevo lets you verify a single sender address, without owning a domain), then enter its SMTP details under **Authentication → Emails → SMTP Settings**. Supabase then sends to any address, with a starting limit of 30 messages an hour.
 
 ### 2. Link reading and AI ideas (optional)
 
@@ -48,6 +48,8 @@ npx supabase secrets set ANTHROPIC_API_KEY=<your key> --project-ref <your-projec
 ```
 
 Get the API key at console.anthropic.com, under API Keys, and add some credit. Then set `aiEnabled: true` in `config.js`.
+
+Once `link-preview` is deployed, set `linkPreview: true` in `config.js`.
 
 AI ideas use Claude Opus 5.5 at low effort. One request costs roughly 2 to 4 cents. Each person can ask 25 times a day; change that limit in `wl_ai_tick` in `schema.sql`.
 
