@@ -245,6 +245,9 @@ function card(i, extra = '') {
         status = `<span class="status">${t('groupGift')}</span>`;
         btns = `<button type="button" class="btn small" data-act="chip" data-id="${id}">${t('chipIn')}</button>`;
       }
+    } else if (i.purchased && !i.archived) {       // bought, buyer not recorded
+      status = `<span class="status">${t('alreadyBought')}</span>`;
+      btns = `<button type="button" class="btn ghost small" data-act="claim" data-id="${id}">${t('iBoughtIt')}</button>`;
     } else if (!i.archived) {
       btns = `<button type="button" class="btn small" data-act="claim" data-id="${id}">${t('illGet')}</button>
         <button type="button" class="btn ghost small" data-act="chip" data-id="${id}">${t('chipIn')}</button>`;
@@ -256,7 +259,7 @@ function card(i, extra = '') {
   const where = links.length ? `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(l =>
     `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : '';
 
-  const cls = ['card', i.claimed_by_id && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
+  const cls = ['card', (i.claimed_by_id || i.purchased) && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
   return `<article class="${cls}">
     ${safeImg(i.image_url) ? `<img class="photo" src="${esc(i.image_url)}" alt="" loading="lazy">` : ''}
     <div class="body">
@@ -330,7 +333,7 @@ function renderList() {
   else if (f.occ) rows = rows.filter(i => i.occasion_id === f.occ);
   if (f.shop) rows = rows.filter(i => i.shop === f.shop);
   if (f.city) rows = rows.filter(i => fold(i.city) === fold(f.city));
-  if (f.avail && pid !== S.me) rows = rows.filter(i => !i.claimed_by_id && !i.contributions.length);
+  if (f.avail && pid !== S.me) rows = rows.filter(i => !i.claimed_by_id && !i.contributions.length && !i.purchased);
   const by = {
     priority: (a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at),
     new: (a, b) => b.created_at.localeCompare(a.created_at),
@@ -340,7 +343,11 @@ function renderList() {
   rows.sort(by);
   const any = S.items.some(i => i.recipient_id === pid && !i.given_at && !i.archived);
   const name = esc(nameOf(pid));
-  $('#list').innerHTML = rows.map(i => card(i)).join('') || `<div class="empty">${mascot(season())}
+  // the recipient never gets the "purchased" flag, so this section cannot spoil anything
+  const bought = rows.filter(i => i.purchased), open = rows.filter(i => !i.purchased);
+  const html = open.map(i => card(i)).join('') + (bought.length
+    ? `<h3 class="group">${t('boughtSection')} (${bought.length})</h3>` + bought.map(i => card(i)).join('') : '');
+  $('#list').innerHTML = html || `<div class="empty">${mascot(season())}
     <h3>${any ? t('noMatch') : pid === S.me ? t('emptyMine') : t('emptyOther', { name })}</h3>
     <p>${any ? t('noMatchHint') : pid === S.me ? t('emptyMineHint') : t('emptyOtherHint', { name })}</p></div>`;
 }
