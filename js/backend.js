@@ -1,5 +1,5 @@
 // Two backends with the same shape:
-//  - remote: Supabase (email sign-in, database functions, photo storage, edge functions)
+//  - remote: Supabase (family code + name + PIN, database functions, photo storage, edge functions)
 //  - demo:   everything in this browser's localStorage, with the same surprise rules
 
 const store = {
@@ -8,7 +8,9 @@ const store = {
 };
 
 export function makeBackend(C) {
-  return C.supabaseUrl && C.supabaseKey && window.supabase ? remote(C) : demo();
+  if (new URLSearchParams(location.search).has("demo") || !C.supabaseUrl || !C.supabaseKey) return demo();
+  if (!window.supabase) throw new Error("supabase library did not load");
+  return remote(C);
 }
 
 /* ------------------------------ Supabase ------------------------------ */
@@ -19,6 +21,7 @@ function remote(C) {
     if (error) throw new Error(error.message);
     return data;
   };
+  const checked = r => { if (r?.error) throw new Error(r.error); return r; };
   const invoke = async (fn, body) => {
     const { data, error } = await sb.functions.invoke(fn, { body });
     if (error) {
@@ -31,16 +34,20 @@ function remote(C) {
   return {
     kind: 'remote',
     features: { ai: !!C.aiEnabled, preview: C.linkPreview !== false },
-    async session() { const { data } = await sb.auth.getSession(); return data.session?.user ? { email: data.session.user.email, uid: data.session.user.id } : null; },
-    onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => cb(s?.user ? { email: s.user.email } : null)); },
-    async signIn(email) {
-      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } });
-      if (error) throw new Error(error.message);
+    // each device has an anonymous session; the family code, name and PIN unlock a person
+    async names(code) {
+      const { data } = await sb.auth.getSession();
+      if (!data.session) {
+        const { error } = await sb.auth.signInAnonymously();
+        if (error) throw new Error(error.message);
+      }
+      return checked(await rpc('wl_names', { p_code: code })).people;
     },
-    async signOut() { await sb.auth.signOut(); },
-    unlinked: code => rpc('wl_unlinked_people', { p_code: code }),
-    join: (code, person, name) => rpc('wl_join', { p_code: code, p_person: person || null, p_name: name || null }),
+    async join(code, person, name, pin) { return checked(await rpc('wl_join', { p_code: code, p_person: person || null, p_name: name || null, p_pin: pin })).person; },
+    leave: () => rpc('wl_leave'),
     async state() {
+      const { data } = await sb.auth.getSession();
+      if (!data.session) return null;
       try { return await rpc('wl_state'); }
       catch (e) { if (String(e.message).includes('not_joined')) return null; throw e; }
     },
@@ -65,12 +72,12 @@ function demo() {
 
   function seed() {
     const y = new Date().getFullYear();
-    const P = (name, extra) => ({ id: uid(), name, linked: true, birthday: null, city: 'Paris', age_group: 'adult', interests: [], sizes: null, dislikes: null, budget: null, ...extra });
+    const P = (name, extra) => ({ id: uid(), name, linked: true, pin: '1234', birthday: null, city: 'Paris', age_group: 'adult', interests: [], sizes: null, dislikes: null, budget: null, ...extra });
     const mum = P('Mum', { interests: ['crafts', 'gardening', 'cooking', 'wellness'], sizes: 'Clothes M, shoes 38', dislikes: 'Anything plastic', budget: 80, birthday: `${y - 52}-05-14` });
     const dad = P('Dad', { interests: ['coffee', 'cycling', 'diy', 'music'], sizes: 'Clothes L, shoes 43', budget: 80, birthday: `${y - 55}-09-02` });
     const lea = P('Léa', { city: 'Barcelona', age_group: 'teen', interests: ['art', 'music', 'reading', 'photography'], sizes: 'Clothes S', budget: 50, birthday: `${y - 16}-03-08` });
-    const jo = P('Grandpa Jo', { linked: false, city: 'Lyon', age_group: 'senior', interests: ['reading', 'gardening', 'boardgames', 'animals'], budget: 40 });
-    const sam = P('Sam', { linked: false, age_group: 'kid', interests: ['toys', 'science', 'animals', 'outdoors'], budget: 40, birthday: `${y - 7}-07-21` });
+    const jo = P('Grandpa Jo', { linked: false, pin: null, city: 'Lyon', age_group: 'senior', interests: ['reading', 'gardening', 'boardgames', 'animals'], budget: 40 });
+    const sam = P('Sam', { linked: false, pin: null, age_group: 'kid', interests: ['toys', 'science', 'animals', 'outdoors'], budget: 40, birthday: `${y - 7}-07-21` });
     const xmas = { id: uid(), name: 'Christmas', date: `${y}-12-25`, person_id: null };
     const I = (r, a, title, price, priority, extra = {}) => ({
       id: uid(), recipient_id: r && r.id, added_by_id: a.id, title, url: null, image_url: null, price, notes: null, priority,
@@ -116,7 +123,7 @@ function demo() {
       (!i.archived || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me))));
     return {
       me, config: d.config,
-      people: d.people.slice().sort((a, b) => a.name.localeCompare(b.name)).map(p => ({ ...p })),
+      people: d.people.slice().sort((a, b) => a.name.localeCompare(b.name)).map(({ pin, ...p }) => p),
       occasions: d.occasions.slice().sort((a, b) => a.date.localeCompare(b.date)),
       items: visible.map(i => {
         const secret = i.recipient_id === me && !i.given_at;
@@ -132,6 +139,10 @@ function demo() {
       if (d.people.some(p => p.name.toLowerCase() === n.toLowerCase())) fail('name_taken');
       const p = { id: uid(), name: n, linked: false, birthday: null, city: null, age_group: null, interests: [], sizes: null, dislikes: null, budget: null };
       d.people.push(p); return p.id;
+    },
+    reset_pin(d, me, { p_person }) {
+      const p = d.people.find(x => x.id === p_person); if (p) p.pin = null;
+      if (p_person === me) store.set('demoMe', null);
     },
     save_profile(d, me, a) {
       if (!canManage(d, a.p_person)) fail('not_allowed');
@@ -216,18 +227,25 @@ function demo() {
   return {
     kind: 'demo',
     features: { ai: false, preview: false },
-    async session() { return { email: 'demo' }; },
-    onAuth() {},
-    async signIn() {},
-    async signOut() { store.set('demoMe', null); },
-    async unlinked(code) { if (code !== 'demo') fail('bad_code'); return load().people.map(p => ({ id: p.id, name: p.name })); },
-    async join(code, person, name) {
-      if (code !== 'demo') fail('bad_code');
-      const d = load();
-      let p = person ? d.people.find(x => x.id === person) : d.people.find(x => x.name.toLowerCase() === (name || '').trim().toLowerCase());
-      if (!p) { p = { id: uid(), name: trim(name), linked: true, birthday: null, city: null, age_group: null, interests: [], sizes: null, dislikes: null, budget: null }; d.people.push(p); }
-      p.linked = true; save(d); store.set('demoMe', p.id); return p.id;
+    async names(code) {
+      if (code.toLowerCase() !== 'demo') fail('bad_code');
+      return load().people.map(p => ({ id: p.id, name: p.name, has_pin: !!p.pin }));
     },
+    async join(code, person, name, pin) {
+      if (code.toLowerCase() !== 'demo') fail('bad_code');
+      if (!/^[0-9]{4}$/.test(pin || '')) fail('pin_format');
+      const d = load();
+      let p = d.people.find(x => x.id === person);
+      if (!p) {
+        const n = trim(name); if (!n) fail('name_required');
+        if (d.people.some(x => x.name.toLowerCase() === n.toLowerCase())) fail('name_taken');
+        p = { id: uid(), name: n, linked: true, birthday: null, city: null, age_group: null, interests: [], sizes: null, dislikes: null, budget: null };
+        d.people.push(p);
+      }
+      if (p.pin && p.pin !== pin) fail('bad_pin');
+      p.pin = pin; p.linked = true; save(d); store.set('demoMe', p.id); return p.id;
+    },
+    async leave() { store.set('demoMe', null); },
     async state() { const d = load(); const m = meId(); return m && d.people.some(p => p.id === m) ? view(d, m) : null; },
     async call(fn, args) { const d = load(); const r = fns[fn](d, viewer(d), args); save(d); return r; },
     async uploadPhoto(blob) {

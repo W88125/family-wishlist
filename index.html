@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Family wishlist</title>
+<meta name="robots" content="noindex, nofollow">
 <meta name="description" content="A shared family wishlist: gift ideas for yourself and others, group gifts, gift history and seasonal themes, without spoiling the surprise.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -35,16 +36,6 @@
 <p id="demo" class="demo" data-i18n="demoBanner" hidden></p>
 
 <main class="wrap">
-  <section id="auth" class="panel" hidden>
-    <h2 data-i18n="authTitle">Sign in</h2>
-    <p data-i18n="authText"></p>
-    <form id="authForm" class="row">
-      <input id="email" type="email" required autocomplete="email" data-i18n-ph="emailPh" aria-label="Email">
-      <button class="btn" data-i18n="sendLink">Send me a link</button>
-    </form>
-    <p id="authMsg" class="note" role="status"></p>
-  </section>
-
   <section id="join" class="panel" hidden>
     <h2 data-i18n="joinTitle">Join the family</h2>
     <p data-i18n="joinText"></p>
@@ -56,12 +47,20 @@
       <h3 data-i18n="whichOne">Which one are you?</h3>
       <div id="joinList" class="chips"></div>
       <form id="joinNew" class="row">
-        <input id="joinName" maxlength="40" required data-i18n-ph="newNamePh" aria-label="Name">
-        <button class="btn" data-i18n="join">Join</button>
+        <input id="joinName" maxlength="40" required autocomplete="off" data-i18n-ph="newNamePh" aria-label="Name">
+        <button class="btn" data-i18n="continue">Continue</button>
       </form>
     </div>
+    <form id="pinForm" hidden>
+      <h3 id="pinTitle"></h3>
+      <p id="pinText"></p>
+      <div class="row">
+        <input id="pinIn" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" placeholder="••••" aria-label="PIN">
+        <button class="btn" data-i18n="join">Join</button>
+      </div>
+    </form>
     <p id="joinErr" class="err" role="alert"></p>
-    <button id="joinOut" type="button" class="link" data-i18n="signOut">Sign out</button>
+    <button id="joinOut" type="button" class="link" data-i18n="back">Back</button>
   </section>
 
   <section id="main" hidden><div id="view"></div></section>

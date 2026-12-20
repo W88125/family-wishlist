@@ -1,6 +1,6 @@
 # Family wishlist
 
-A small website where the family keeps gift lists, for themselves and for each other, without spoiling surprises. People sign in with an email link (no password), type the family code once, and pick their name. Nobody needs a Claude account.
+A small website where the family keeps gift lists, for themselves and for each other, without spoiling surprises. People type the family code once per device, pick their name, and enter their own 4-digit PIN. No email and no Claude account. Search engines are asked not to list the site.
 
 ## What it does
 
@@ -15,7 +15,8 @@ A small website where the family keeps gift lists, for themselves and for each o
 - **Photos and link reading.** Upload a photo, or paste a shop link to fill in the name, price and picture.
 - **Seasonal themes.** Christmas & winter, spring, summer and autumn, each with its own colours and illustrated header. It picks the season by date, or you choose one.
 - **English and French.**
-- **Family members without email.** Kids or grandparents can be added as members the family looks after. They can claim their name later by joining.
+- **Family members who don't sign in.** Kids or grandparents can be added as members the family looks after. They can join later by picking their name and choosing a PIN.
+- **Forgotten PIN.** Any member can reset one under **Family**. That signs the person out everywhere and they choose a new PIN.
 
 ## Try it on your computer
 
@@ -23,7 +24,7 @@ A small website where the family keeps gift lists, for themselves and for each o
 node dev-server.js
 ```
 
-Open http://127.0.0.1:5173. With `config.js` left empty it runs in **demo mode**. Sample family data stays in your browser, and the family code is `demo`. The AI button and link reading need the real setup below.
+Open http://127.0.0.1:5173. With `config.js` left empty it runs in **demo mode**. Sample family data stays in your browser, the family code is `demo` and every PIN is `1234`. Once Supabase is connected, add `?demo` to the address to open the demo. The AI button and link reading need the real setup below.
 
 ## Put it online
 
@@ -31,10 +32,10 @@ Open http://127.0.0.1:5173. With `config.js` left empty it runs in **demo mode**
 
 1. Create a project at supabase.com.
 2. Open **SQL Editor → New query**. Paste all of `supabase/schema.sql`, replace `change-me` on the last line with your family code, and click **Run**.
-3. Open **Authentication → URL Configuration**. Set **Site URL** to your site's address, e.g. `https://<your-user>.github.io/family-wishlist/`, and add the same address under **Redirect URLs**.
-4. Open **Project Settings → API**. Copy the Project URL and the `anon` / `publishable` key into `config.js`. That key is meant to be public. The family code and the sign-in protect the data.
+3. Open **Authentication → Sign In / Providers**, turn on **Allow anonymous sign-ins** and save. Each device gets an anonymous session; it sees nothing until the family code, a name and its PIN unlock it.
+4. Open **Project Settings → API**. Copy the Project URL and the `anon` / `publishable` key into `config.js`. That key is meant to be public. The family code and the PINs protect the data.
 
-**Required before inviting the family: add your own email sender.** Supabase's built-in sender only emails members of your Supabase organization, and only 2 messages an hour. Everyone else gets "Email address not authorized". Create a free account with an email service (Brevo lets you verify a single sender address, without owning a domain), then enter its SMTP details under **Authentication → Emails → SMTP Settings**. Supabase then sends to any address, with a starting limit of 30 messages an hour.
+Pick a family code that is hard to guess, such as three unrelated words: the site address is public, so the code is what keeps strangers out. Capitals don't matter. After 10 wrong codes a session is blocked for an hour, and after 5 wrong PINs a name is blocked for 15 minutes.
 
 ### 2. Link reading and AI ideas (optional)
 

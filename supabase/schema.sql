@@ -1,16 +1,19 @@
--- Family wishlist database (version 2)
--- Run once in Supabase: SQL Editor -> New query -> paste this whole file -> Run.
--- Before running, change the family code on the LAST line.
+-- Family wishlist database (version 3)
+-- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
+-- Before the first run, change the family code on the LAST line.
 --
 -- How access works
---  * People sign in with an email link (Supabase Auth). The first time, they
---    type the family code and pick or create their name ("join").
+--  * No email. Each device gets an anonymous Supabase session (turn on
+--    "Allow anonymous sign-ins" in Authentication), then unlocks one person with
+--    the family code, their name and their 4-digit PIN.
+--  * Wrong guesses are limited: 10 codes an hour per session, and 5 PINs per
+--    person before a 15 minute pause.
 --  * Tables are locked (row level security, no policies). The website only
 --    talks to the wl_* functions below, which check who is asking.
 --  * Surprises are kept in the database: you never see who claimed or chipped
 --    in on your gifts, nor ideas that others added for you, until the gift has
 --    been given (then it shows in the shared history).
---  * Family members without email (kids, grandparents) are "managed" people:
+--  * Family members who have not joined (kids, grandparents) are "managed":
 --    anyone in the family can edit their profile and list.
 
 
@@ -22,7 +25,6 @@ create table if not exists public.wl_config (
 
 create table if not exists public.wl_people (
   id         uuid primary key default gen_random_uuid(),
-  user_id    uuid unique references auth.users(id) on delete set null,
   name       text not null check (char_length(btrim(name)) between 1 and 40),
   birthday   date,
   city       text check (city is null or char_length(city) <= 60),
@@ -31,7 +33,40 @@ create table if not exists public.wl_people (
   sizes      text check (sizes is null or char_length(sizes) <= 200),
   dislikes   text check (dislikes is null or char_length(dislikes) <= 300),
   budget     numeric(10,2) check (budget is null or budget >= 0),
+  joined     boolean not null default false,     -- has signed in at least once
+  pin_hash   text,                               -- null = chooses a PIN at the next sign-in
+  pin_fails  int not null default 0,
+  pin_locked_until timestamptz,
   created_at timestamptz not null default now()
+);
+-- upgrade from version 2 (email sign-in)
+alter table public.wl_people add column if not exists joined boolean not null default false;
+alter table public.wl_people add column if not exists pin_hash text;
+alter table public.wl_people add column if not exists pin_fails int not null default 0;
+alter table public.wl_people add column if not exists pin_locked_until timestamptz;
+drop policy if exists "wl members upload photos" on storage.objects;
+do $$ begin
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'wl_people' and column_name = 'user_id') then
+    execute 'update public.wl_people set joined = true where user_id is not null';
+    execute 'alter table public.wl_people drop column user_id';
+  end if;
+end $$;
+drop function if exists public.wl_join(text, uuid, text);
+drop function if exists public.wl_unlinked_people(text);
+
+-- which person each device is signed in as
+create table if not exists public.wl_sessions (
+  user_id    uuid primary key references auth.users(id) on delete cascade,
+  person_id  uuid not null references public.wl_people(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+-- wrong family codes, counted per session
+create table if not exists public.wl_tries (
+  user_id      uuid primary key references auth.users(id) on delete cascade,
+  fails        int not null default 0,
+  locked_until timestamptz
 );
 create unique index if not exists wl_people_name_key on public.wl_people (lower(btrim(name)));
 
@@ -86,73 +121,125 @@ alter table public.wl_occasions enable row level security;
 alter table public.wl_items     enable row level security;
 alter table public.wl_contrib   enable row level security;
 alter table public.wl_ai_usage  enable row level security;
+alter table public.wl_sessions  enable row level security;
+alter table public.wl_tries     enable row level security;
 revoke all on public.wl_config, public.wl_people, public.wl_occasions, public.wl_items,
-              public.wl_contrib, public.wl_ai_usage from anon, authenticated;
+              public.wl_contrib, public.wl_ai_usage, public.wl_sessions, public.wl_tries from anon, authenticated;
 
 -- ---------- photo storage ----------
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('gift-photos', 'gift-photos', true, 2097152, array['image/jpeg','image/png','image/webp'])
 on conflict (id) do nothing;
 
-drop policy if exists "wl members upload photos" on storage.objects;
-create policy "wl members upload photos" on storage.objects for insert to authenticated
-  with check (bucket_id = 'gift-photos'
-              and exists (select 1 from public.wl_people p where p.user_id = auth.uid()));
-
 -- ---------- helpers (not callable from the website) ----------
 create or replace function public.wl_viewer()
 returns uuid language plpgsql stable security definer set search_path = public as $$
 declare v uuid;
 begin
-  select p.id into v from wl_people p where p.user_id = auth.uid();
+  select s.person_id into v from wl_sessions s where s.user_id = auth.uid();
   if v is null then raise exception 'not_joined'; end if;
   return v;
 end $$;
 
--- true when the person may edit this profile/list: themselves, or a managed person (no account)
+-- true when the person may edit this profile/list: themselves, or a managed person (never joined)
 create or replace function public.wl_can_manage(p_person uuid)
 returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from wl_people p where p.id = p_person and (p.user_id = auth.uid() or p.user_id is null));
+  select exists (select 1 from wl_people p where p.id = p_person
+    and (not p.joined or exists (select 1 from wl_sessions s where s.user_id = auth.uid() and s.person_id = p.id)));
 $$;
+
+-- used by the photo upload rule, which runs as the member and cannot read the tables itself
+create or replace function public.wl_is_member()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from wl_sessions s where s.user_id = auth.uid());
+$$;
+create policy "wl members upload photos" on storage.objects for insert to authenticated
+  with check (bucket_id = 'gift-photos' and public.wl_is_member());
 
 revoke execute on function public.wl_viewer() from public, anon, authenticated;
 revoke execute on function public.wl_can_manage(uuid) from public, anon, authenticated;
 
 -- ---------- joining ----------
-create or replace function public.wl_join(p_code text, p_person uuid, p_name text)
-returns uuid language plpgsql security definer set search_path = public as $$
-declare v uuid; n text := btrim(coalesce(p_name, ''));
+-- These return {"error": ...} instead of raising: an exception would undo the
+-- count of wrong guesses.
+
+-- null when the code is right
+create or replace function public.wl_check_code(p_code text)
+returns text language plpgsql security definer set search_path = public as $$
+declare tr wl_tries%rowtype;
 begin
-  if auth.uid() is null then raise exception 'not_signed_in'; end if;
-  select p.id into v from wl_people p where p.user_id = auth.uid();
-  if v is not null then return v; end if;
-  if not exists (select 1 from wl_config c where c.key = 'family_code' and c.value = to_jsonb(p_code)) then
-    perform pg_sleep(1);
-    raise exception 'bad_code';
+  if auth.uid() is null then return 'not_signed_in'; end if;
+  insert into wl_tries (user_id) values (auth.uid())
+  on conflict (user_id) do update set fails = wl_tries.fails returning * into tr;   -- also locks the row
+  if tr.locked_until > now() then return 'too_many'; end if;
+  if exists (select 1 from wl_config c where c.key = 'family_code'
+             and lower(btrim(c.value #>> '{}')) = lower(btrim(p_code))) then
+    update wl_tries t set fails = 0, locked_until = null where t.user_id = auth.uid();
+    return null;
   end if;
-  if p_person is null and n <> '' then
-    select p.id into p_person from wl_people p where lower(btrim(p.name)) = lower(n);
-  end if;
-  if p_person is not null then
-    update wl_people p set user_id = auth.uid() where p.id = p_person and p.user_id is null returning p.id into v;
-    if v is null then raise exception 'name_taken'; end if;
-    return v;
-  end if;
-  if n = '' then raise exception 'name_required'; end if;
-  insert into wl_people (name, user_id) values (n, auth.uid()) returning id into v;
-  return v;
+  update wl_tries t set
+    fails = case when tr.fails >= 9 then 0 else tr.fails + 1 end,
+    locked_until = case when tr.fails >= 9 then now() + interval '1 hour' end
+  where t.user_id = auth.uid();
+  return 'bad_code';
 end $$;
 
--- people who have not linked an account yet, so a newcomer can pick their name
-create or replace function public.wl_unlinked_people(p_code text)
-returns table (id uuid, name text) language plpgsql security definer set search_path = public as $$
-#variable_conflict use_column
+-- names to choose from, once the code is right
+create or replace function public.wl_names(p_code text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare e text := wl_check_code(p_code);
 begin
-  if not exists (select 1 from wl_config c where c.key = 'family_code' and c.value = to_jsonb(p_code)) then
-    perform pg_sleep(1);
-    raise exception 'bad_code';
+  if e is not null then return jsonb_build_object('error', e); end if;
+  return jsonb_build_object('people', coalesce((
+    select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'has_pin', p.pin_hash is not null) order by lower(p.name))
+    from wl_people p), '[]'::jsonb));
+end $$;
+
+-- signs this device in as a person. Without a PIN yet, p_pin becomes their PIN.
+create or replace function public.wl_join(p_code text, p_person uuid, p_name text, p_pin text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare e text := wl_check_code(p_code); who wl_people%rowtype; n text := btrim(coalesce(p_name, '')); h text;
+begin
+  if e is not null then return jsonb_build_object('error', e); end if;
+  if p_pin is null or p_pin !~ '^[0-9]{4}$' then return jsonb_build_object('error', 'pin_format'); end if;
+  if p_person is null then
+    if n = '' then return jsonb_build_object('error', 'name_required'); end if;
+    insert into wl_people (name) values (n) on conflict do nothing returning * into who;
+    if who.id is null then return jsonb_build_object('error', 'name_taken'); end if;
+  else
+    select * into who from wl_people p where p.id = p_person for update;
+    if who.id is null then return jsonb_build_object('error', 'not_allowed'); end if;
   end if;
-  return query select p.id, p.name from wl_people p where p.user_id is null order by lower(p.name);
+  h := encode(sha256(convert_to(who.id::text || ':' || p_pin, 'UTF8')), 'hex');
+  if who.pin_hash is not null then
+    if who.pin_locked_until > now() then return jsonb_build_object('error', 'pin_locked'); end if;
+    if who.pin_hash <> h then
+      update wl_people p set
+        pin_fails = case when who.pin_fails >= 4 then 0 else who.pin_fails + 1 end,
+        pin_locked_until = case when who.pin_fails >= 4 then now() + interval '15 minutes' end
+      where p.id = who.id;
+      return jsonb_build_object('error', 'bad_pin');
+    end if;
+  end if;
+  update wl_people p set pin_hash = h, joined = true, pin_fails = 0, pin_locked_until = null where p.id = who.id;
+  insert into wl_sessions (user_id, person_id) values (auth.uid(), who.id)
+  on conflict (user_id) do update set person_id = excluded.person_id, created_at = now();
+  return jsonb_build_object('person', who.id);
+end $$;
+
+create or replace function public.wl_leave()
+returns void language sql security definer set search_path = public as $$
+  delete from wl_sessions s where s.user_id = auth.uid();
+$$;
+
+-- forgotten PIN: any member can clear it. The person is signed out everywhere and
+-- chooses a new one, so a reset never goes unnoticed.
+create or replace function public.wl_reset_pin(p_person uuid)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform wl_viewer();
+  update wl_people p set pin_hash = null, pin_fails = 0, pin_locked_until = null where p.id = p_person;
+  delete from wl_sessions s where s.person_id = p_person;
 end $$;
 
 -- ---------- everything the page needs, with the surprise rules applied ----------
@@ -164,7 +251,7 @@ begin
     'me', me,
     'config', coalesce((select jsonb_object_agg(c.key, c.value) from wl_config c where c.key <> 'family_code'), '{}'::jsonb),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
-        'id', p.id, 'name', p.name, 'linked', p.user_id is not null, 'birthday', p.birthday, 'city', p.city,
+        'id', p.id, 'name', p.name, 'linked', p.joined, 'birthday', p.birthday, 'city', p.city,
         'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget)
         order by lower(p.name)) from wl_people p), '[]'::jsonb),
     'occasions', coalesce((select jsonb_agg(to_jsonb(o) order by o.date) from wl_occasions o), '[]'::jsonb),
@@ -398,8 +485,11 @@ begin
 end $$;
 
 grant execute on function
-  public.wl_join(text, uuid, text),
-  public.wl_unlinked_people(text),
+  public.wl_is_member(),
+  public.wl_names(text),
+  public.wl_join(text, uuid, text, text),
+  public.wl_leave(),
+  public.wl_reset_pin(uuid),
   public.wl_state(),
   public.wl_add_member(text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
@@ -423,6 +513,7 @@ insert into public.wl_config (key, value) values
   ('cities', '["Paris"]')
 on conflict (key) do nothing;
 
--- Your family code: share it with family only. Replace change-me below with your own code before running.
+-- Your family code: share it with family only. Replace change-me below with your own code
+-- before the first run. Later runs keep the code you already have.
 insert into public.wl_config (key, value) values ('family_code', to_jsonb('change-me'::text))
-on conflict (key) do update set value = excluded.value;
+on conflict (key) do nothing;

@@ -116,7 +116,7 @@ function toast(msg) {
   const el = $('#toast'); el.textContent = msg; el.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 3400);
 }
-const ERRS = ['bad_code', 'not_joined', 'already_claimed', 'not_allowed', 'name_taken', 'name_required', 'ai_limit', 'ai_not_configured', 'ai_refused', 'ai_busy', 'ai_error', 'preview_unavailable', 'bad_settings'];
+const ERRS = ['bad_code', 'too_many', 'bad_pin', 'pin_locked', 'pin_format', 'not_joined', 'already_claimed', 'not_allowed', 'name_taken', 'name_required', 'ai_limit', 'ai_not_configured', 'ai_refused', 'ai_busy', 'ai_error', 'preview_unavailable', 'bad_settings'];
 function fail(e) {
   const key = ERRS.find(k => String(e?.message).includes(k));
   toast(key ? t('err_' + key) : t('err_network'));
@@ -125,10 +125,10 @@ function fail(e) {
 }
 
 function show(screen) {
-  for (const id of ['auth', 'join', 'main']) $('#' + id).hidden = id !== screen;
+  for (const id of ['join', 'main']) $('#' + id).hidden = id !== screen;
   $('#tabs').hidden = screen !== 'main';
   $('#meBox').hidden = screen !== 'main';
-  if (screen === 'join') { $('#joinPick').hidden = true; $('#joinErr').textContent = ''; $('#joinOut').hidden = api.kind === 'demo'; }
+  if (screen === 'join') { joinStep('code'); }
 }
 
 function applyState(st) {
@@ -177,7 +177,7 @@ function renderHeader() {
   const n = o ? daysUntil(o.date) : null;
   $('#countdown').textContent = !o ? t('tagline') : n === 0 ? t('today', { name: o.name }) : n === 1 ? t('tomorrow', { name: o.name }) : t('daysUntil', { n, name: o.name });
   $('#meName').textContent = nameOf(S.me);
-  $('#signOut').textContent = api.kind === 'demo' ? t('switchPerson') : t('signOut');
+  $('#signOut').textContent = t('switchPerson');
   $('#langBtn').textContent = getLang() === 'fr' ? 'EN' : 'FR';
   $('#langBtn').setAttribute('aria-label', t('switchLang'));
   $('#seasonSel').innerHTML = opts([['auto', t('season_auto')], ...Object.keys(THEMES).map(k => [k, t('season_' + k)])], themeChoice());
@@ -462,7 +462,8 @@ function viewFamily() {
     <section class="box">
       <div class="boxHead"><h3>${t('members')}</h3><button type="button" class="btn small" data-act="addMember">${t('addMember')}</button></div>
       <ul class="rows">${S.people.map(p => `<li><span><b>${esc(p.name)}</b>${p.id === S.me ? ` (${t('you')})` : ''}<br><small>${p.linked ? t('hasAccount') : t('managed')}${p.city ? ' · ' + esc(p.city) : ''}</small></span>
-        ${canManage(p.id) ? `<button type="button" class="link" data-act="profile" data-id="${esc(p.id)}">${t('editProfile')}</button>` : ''}</li>`).join('')}</ul>
+        <span>${canManage(p.id) ? `<button type="button" class="link" data-act="profile" data-id="${esc(p.id)}">${t('editProfile')}</button>` : ''}
+        ${p.linked ? `<button type="button" class="link" data-act="resetPin" data-id="${esc(p.id)}">${t('resetPin')}</button>` : ''}</span></li>`).join('')}</ul>
     </section>
     <section class="box wide">
       <h3>${t('whereWeShop')}</h3><p class="note">${t('whereNote')}</p>
@@ -713,6 +714,11 @@ $('#view').addEventListener('click', e => {
     }
     case 'delCity': S.config.cities = cities().filter(x => x !== b.dataset.c); return render();
     case 'saveShops': return act('save_settings', { p_platforms: checked('plat'), p_cities: cities() }, t('saved'));
+    case 'resetPin': return confirmTwice(b, t('resetPinSure'), async () => {
+      const own = b.dataset.id === S.me, name = nameOf(b.dataset.id);
+      await act('reset_pin', { p_person: b.dataset.id }, own ? undefined : t('pinReset', { name }));
+      if (own) start();
+    });
     case 'resetDemo': return confirmTwice(b, t('sure'), async () => { api.reset(); location.reload(); });
   }
 });
@@ -744,9 +750,12 @@ $('#seasonSel').addEventListener('change', e => setTheme(e.target.value));
 $('#langBtn').addEventListener('click', () => {
   const l = getLang() === 'fr' ? 'en' : 'fr';
   setLang(l); store.set('lang', l); applyStatic();
-  if (!$('#main').hidden) render(); else renderHeaderLite();
+  if (!$('#main').hidden) render(); else { renderHeaderLite(); if (!$('#pinForm').hidden) renderPin(); }
 });
-$('#signOut').addEventListener('click', async () => { await api.signOut(); S.me = null; start(); });
+$('#signOut').addEventListener('click', async () => {
+  try { await api.leave(); } catch (e) { return fail(e); }
+  S.me = null; start();
+});
 
 /* ---------------- sign in and joining ---------------- */
 function renderHeaderLite() {
@@ -756,54 +765,77 @@ function renderHeaderLite() {
   $('#seasonSel').innerHTML = opts([['auto', t('season_auto')], ...Object.keys(THEMES).map(k => [k, t('season_' + k)])], themeChoice());
 }
 
-$('#authForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  const email = $('#email').value.trim();
-  $('#authMsg').textContent = '';
-  try { await api.signIn(email); $('#authMsg').textContent = t('checkEmail', { email }); }
-  catch (err) { $('#authMsg').textContent = t('err_signin'); console.error(err); }
-});
-
-let joinCode = '';
-$('#codeForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  joinCode = $('#codeIn').value.trim();
+// three steps: family code (remembered on this device), name, PIN
+let joinCode = '', joinNames = [], joinWho = null;
+function joinStep(step) {
+  $('#codeForm').hidden = step !== 'code';
+  $('#joinPick').hidden = step !== 'name';
+  $('#pinForm').hidden = step !== 'pin';
+  $('#joinOut').hidden = step === 'code';
   $('#joinErr').textContent = '';
-  try {
-    const list = await api.unlinked(joinCode);
-    $('#joinList').innerHTML = list.map(p => `<button type="button" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('') || `<p class="note">${t('nobodyYet')}</p>`;
-    $('#joinPick').hidden = false;
-    $('#joinName').focus();
-  } catch (err) { $('#joinErr').textContent = String(err.message).includes('bad_code') ? t('err_bad_code') : t('err_network'); }
-});
-async function doJoin(person, name) {
-  try { await api.join(joinCode, person, name); S.view = null; await reload(); }
-  catch (err) { const k = ERRS.find(x => String(err.message).includes(x)); $('#joinErr').textContent = k ? t('err_' + k) : t('err_network'); }
+  if (step === 'pin') renderPin();
 }
-$('#joinList').addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) doJoin(b.dataset.id, null); });
-$('#joinNew').addEventListener('submit', e => { e.preventDefault(); doJoin(null, $('#joinName').value); });
-$('#joinOut').addEventListener('click', async () => { await api.signOut(); start(); });
+function renderPin() {
+  $('#pinIn').value = '';
+  if (!joinWho) return;
+  $('#pinTitle').textContent = t('pinHello', { name: joinWho.name });
+  $('#pinText').textContent = t(joinWho.has_pin ? 'pinEnter' : 'pinChoose');
+}
+function joinError(err) {
+  const k = ERRS.find(x => String(err.message).includes(x));
+  if (!k) console.error(err);
+  $('#joinErr').textContent = t(k ? 'err_' + k : 'err_network');
+}
+async function enterCode(code) {
+  joinCode = code;
+  try {
+    joinNames = await api.names(code);
+    store.set('code', code);
+    $('#joinList').innerHTML = joinNames.map(p => `<button type="button" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('') || `<p class="note">${t('nobodyYet')}</p>`;
+    joinStep('name');
+  } catch (err) {
+    joinStep('code'); $('#codeIn').value = code;
+    if (String(err.message).includes('bad_code')) store.set('code', null);
+    joinError(err);
+  }
+}
+const askPin = who => { joinWho = who; joinStep('pin'); $('#pinIn').focus(); };
+$('#codeForm').addEventListener('submit', e => { e.preventDefault(); enterCode($('#codeIn').value.trim()); });
+$('#joinList').addEventListener('click', e => {
+  const b = e.target.closest('[data-id]'); if (b) askPin(joinNames.find(p => p.id === b.dataset.id));
+});
+$('#joinNew').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#joinName').value.trim(); if (!name) return;
+  askPin(joinNames.find(p => fold(p.name) === fold(name)) || { id: null, name, has_pin: false });
+});
+$('#pinForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api.join(joinCode, joinWho.id, joinWho.name, $('#pinIn').value); $('#pinIn').value = ''; S.view = null; await reload(); }
+  catch (err) { $('#pinIn').value = ''; joinError(err); }
+});
+$('#joinOut').addEventListener('click', () => { $('#pinForm').hidden ? joinStep('code') : joinStep('name'); });
 
 async function start() {
   renderHeaderLite();
-  const sess = await api.session();
-  if (!sess) return show('auth');
   try {
     const st = await api.state();
     if (!st) {
       show('join');
-      if (api.kind === 'demo') { $('#codeIn').value = 'demo'; }
+      const code = store.get('code') || (api.kind === 'demo' ? 'demo' : '');
+      $('#codeIn').value = code;
+      if (code && store.get('code')) await enterCode(code);
       return;
     }
     applyState(st); show('main'); render();
-  } catch (e) { fail(e); show('auth'); }
+  } catch (e) { show('join'); joinError(e); }
 }
 
 async function refresh() {
   if (document.hidden || $('#main').hidden || $('#dlg').open) return;
   const a = document.activeElement;
   if (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
-  try { const st = await api.state(); if (st) { applyState(st); render(); } } catch {}
+  try { const st = await api.state(); if (st) { applyState(st); render(); } else start(); } catch {}
 }
 document.addEventListener('visibilitychange', refresh);
 setInterval(refresh, 45000);
@@ -815,6 +847,5 @@ setInterval(refresh, 45000);
   applyStatic();
   applyTheme(season());
   $('#demo').hidden = api.kind !== 'demo';
-  api.onAuth(u => { if (u && $('#main').hidden) start(); });
   start();
 }
