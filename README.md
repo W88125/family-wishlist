@@ -53,6 +53,8 @@ Get the API key at console.anthropic.com, under API Keys, and add some credit. T
 
 Once `link-preview` is deployed, set `linkPreview: true` in `config.js`.
 
+Only people who joined the family can use it. IKEA, Amazon and many brand sites can be read. Shops that refuse automated readers (Fnac, Etsy, Decathlon, Cultura, Sephora…) still get a name guessed from the link.
+
 AI ideas use Claude Opus 5.5 at low effort. One request costs roughly 2 to 4 cents. Each person can ask 25 times a day; change that limit in `wl_ai_tick` in `schema.sql`.
 
 ### 3. Publish (GitHub Pages)

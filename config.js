@@ -9,5 +9,5 @@ window.WISHLIST_CONFIG = {
   currency: "EUR",
   country: "fr",           // default country for shop links: fr, es, uk, de, it, be, nl, pt, ch, ca, us
   aiEnabled: false,        // true once the "recommend" edge function and ANTHROPIC_API_KEY are set up
-  linkPreview: false       // set to true once deployed: reads shop pages through the "link-preview" edge function
+  linkPreview: true         // reads shop pages through the "link-preview" edge function
 };

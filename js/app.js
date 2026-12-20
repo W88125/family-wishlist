@@ -660,7 +660,8 @@ async function fillFromLink(showImg, dup, autoTag) {
   const guess = titleFromUrl(url);
   const title = info?.title || guess;
   if (title && !$('#fTitle').value.trim()) $('#fTitle').value = title;
-  if (info?.price && !$('#fPrice').value) $('#fPrice').value = info.price;
+  const sameMoney = !info?.currency || info.currency.toUpperCase() === (C.currency || 'EUR');   // never fill pounds as euros
+  if (info?.price && sameMoney && !$('#fPrice').value) $('#fPrice').value = info.price;
   if (info?.image && !S.photo?.url) { S.photo = { url: info.image, blob: null }; showImg(); }
   try {
     const host = new URL(url).hostname;
