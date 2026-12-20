@@ -1,4 +1,4 @@
--- Family wishlist database (version 6)
+-- Family wishlist database (version 7)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
 -- Before the first run, change the family code on the LAST line.
 --
@@ -46,6 +46,8 @@ alter table public.wl_people add column if not exists joined boolean not null de
 alter table public.wl_people add column if not exists pin_hash text;
 alter table public.wl_people add column if not exists pin_fails int not null default 0;
 alter table public.wl_people add column if not exists pin_locked_until timestamptz;
+-- suggestions this person already owns (version 7), by English name
+alter table public.wl_people add column if not exists owned_ideas text[] not null default '{}';
 drop policy if exists "wl members upload photos" on storage.objects;
 do $$ begin
   if exists (select 1 from information_schema.columns
@@ -296,7 +298,7 @@ begin
     'config', coalesce((select jsonb_object_agg(c.key, c.value) from wl_config c where c.key <> 'family_code'), '{}'::jsonb),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
         'id', p.id, 'name', p.name, 'linked', p.joined, 'birthday', p.birthday, 'city', p.city,
-        'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget)
+        'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget, 'owned_ideas', p.owned_ideas)
         order by lower(p.name)) from wl_people p), '[]'::jsonb),
     'occasions', coalesce((select jsonb_agg(to_jsonb(o) order by o.date) from wl_occasions o), '[]'::jsonb),
     'items', coalesce((select jsonb_agg(
@@ -359,6 +361,18 @@ begin
     name = btrim(p_name), birthday = p_birthday, city = nullif(btrim(p_city), ''),
     age_group = nullif(p_age_group, ''), interests = coalesce(p_interests, '{}'),
     sizes = nullif(btrim(p_sizes), ''), dislikes = nullif(btrim(p_dislikes), ''), budget = p_budget
+  where p.id = p_person;
+end $$;
+
+-- any member can say a person already owns a suggested idea, or undo it
+create or replace function public.wl_idea_owned(p_person uuid, p_idea text, p_owned boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare v text := btrim(coalesce(p_idea, ''));
+begin
+  perform wl_viewer();
+  if char_length(v) not between 1 and 120 then raise exception 'not_allowed'; end if;
+  update wl_people p set owned_ideas = case when p_owned and cardinality(p.owned_ideas) < 300
+      then array_append(array_remove(p.owned_ideas, v), v) else array_remove(p.owned_ideas, v) end
   where p.id = p_person;
 end $$;
 
@@ -674,6 +688,7 @@ grant execute on function
   public.wl_add_member(text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
   public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean),
+  public.wl_idea_owned(uuid, text, boolean),
   public.wl_set_visible(uuid, boolean),
   public.wl_assign(uuid, uuid),
   public.wl_delete_item(uuid),
