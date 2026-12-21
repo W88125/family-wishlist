@@ -15,6 +15,7 @@
 --    been given (then it shows in the shared history).
 --  * Each idea is private or visible. For someone else: private hides it from that
 --    person. On your own list or among open ideas: private means only you see it.
+--    An idea for someone else can also be "only me" (version 9): nobody else sees it.
 --  * Family members who have not joined (kids, grandparents) are "managed":
 --    anyone who shares a group with them can edit their profile and list.
 --  * Groups (version 8): the family is the first group; anyone can create more
@@ -118,6 +119,7 @@ do $$ begin
 end $$;
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid);
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean);
+drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[]);
 
 -- ---------- groups (version 8) ----------
 create table if not exists public.wl_groups (
@@ -143,6 +145,8 @@ alter table public.wl_items add column if not exists groups uuid[];
 -- several givers: people buying it with whoever took it, and everyone who gave it (history)
 alter table public.wl_items add column if not exists with_ids uuid[] not null default '{}';
 alter table public.wl_items add column if not exists given_by_ids uuid[];
+-- an idea for someone else that only its author sees (a note to self)
+alter table public.wl_items add column if not exists only_me boolean not null default false;
 update public.wl_items set given_by_ids = array[given_by_id] where given_by_ids is null and given_by_id is not null;
 
 -- bug reports and ideas for the site, read by the admins of the first group
@@ -258,7 +262,7 @@ returns boolean language sql stable security definer set search_path = public as
   select exists (select 1 from wl_items i where i.id = p_id and (
     i.added_by_id = p_me or i.claimed_by_id = p_me or p_me = any (i.with_ids) or i.recipient_id = p_me
     or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = p_me)
-    or (i.recipient_id is not null and wl_sees_list(p_me, i.recipient_id, i.groups))
+    or (i.recipient_id is not null and (not i.only_me or i.given_at is not null) and wl_sees_list(p_me, i.recipient_id, i.groups))
     or (i.recipient_id is null and exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
           where a.person_id = p_me and b.person_id = i.added_by_id and (i.groups is null or a.group_id = any (i.groups))))));
 $$;
@@ -412,6 +416,7 @@ begin
           'id', i.id, 'recipient_id', i.recipient_id, 'added_by_id', i.added_by_id, 'title', i.title, 'url', i.url,
           'image_url', i.image_url, 'price', i.price, 'notes', i.notes, 'priority', i.priority, 'tags', i.tags,
           'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived, 'visible', i.visible,
+          'only_me', i.only_me and i.added_by_id = me,
           'given_at', i.given_at, 'created_at', i.created_at, 'groups', i.groups,
           'given_by_id', case when i.given_at is not null then i.given_by_id end,
           'given_by_ids', case when i.given_at is not null then coalesce(i.given_by_ids, array_remove(array[i.given_by_id], null)) end,
@@ -494,17 +499,19 @@ create or replace function public.wl_save_item(
   p_id uuid, p_recipient uuid, p_title text, p_url text, p_image_url text, p_price numeric,
   p_notes text, p_priority int, p_tags text[], p_shop text, p_city text, p_occasion uuid,
   p_visible boolean default null,     -- null: keep it as it is, or the usual default for a new idea
-  p_groups uuid[] default null        -- null: keep; '{}': every group; otherwise only these groups
+  p_groups uuid[] default null,       -- null: keep; '{}': every group; otherwise only these groups
+  p_only_me boolean default null      -- for someone else: only the author sees it (null: keep)
 ) returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); v uuid; gs uuid[] := wl_my_groups(me, p_groups);
 begin
   if p_recipient is not null and not wl_sees_list(me, p_recipient) then raise exception 'not_allowed'; end if;
   if p_id is null then
-    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible, groups)
+    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible, groups, only_me)
     values (p_recipient, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), coalesce(p_priority, 2), coalesce(p_tags, '{}'),
             nullif(btrim(p_shop), ''), nullif(btrim(p_city), ''), p_occasion,
-            coalesce(p_visible, p_recipient is null or p_recipient = me), gs)
+            coalesce(p_visible, p_recipient is null or p_recipient = me), gs,
+            coalesce(p_only_me, false) and not coalesce(p_visible, false) and p_recipient is not null and p_recipient <> me)
     returning id into v;
   else
     update wl_items i set
@@ -512,8 +519,10 @@ begin
       image_url = nullif(btrim(p_image_url), ''), price = p_price, notes = nullif(btrim(p_notes), ''),
       priority = coalesce(p_priority, 2), tags = coalesce(p_tags, '{}'), shop = nullif(btrim(p_shop), ''),
       city = nullif(btrim(p_city), ''), occasion_id = p_occasion, visible = coalesce(p_visible, i.visible),
-      groups = case when p_groups is null then i.groups else gs end
+      groups = case when p_groups is null then i.groups else gs end,
+      only_me = coalesce(p_only_me, i.only_me) and not coalesce(p_visible, i.visible) and p_recipient is not null and p_recipient <> me
     where i.id = p_id and i.added_by_id = me and not i.archived and i.given_at is null
+      and (not coalesce(p_only_me, i.only_me) or (i.claimed_by_id is null and not exists (select 1 from wl_contrib c where c.item_id = i.id)))
     returning i.id into v;
     if v is null then raise exception 'not_allowed'; end if;
   end if;
@@ -524,8 +533,25 @@ create or replace function public.wl_set_visible(p_id uuid, p_visible boolean)
 returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
-  update wl_items i set visible = p_visible
+  update wl_items i set visible = p_visible, only_me = i.only_me and not p_visible
    where i.id = p_id and i.added_by_id = me and i.given_at is null and not i.archived;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'not_allowed'; end if;
+end $$;
+
+-- who sees an idea: 'me' (only its author), 'givers' (everyone but the person it is for), 'all'
+create or replace function public.wl_set_vis(p_id uuid, p_vis text)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); n int;
+begin
+  if p_vis not in ('me', 'givers', 'all') then raise exception 'not_allowed'; end if;
+  update wl_items i set visible = (p_vis = 'all'),
+      only_me = (p_vis = 'me' and i.recipient_id is not null and i.recipient_id <> me)
+   where i.id = p_id and i.added_by_id = me and i.given_at is null and not i.archived
+     -- someone already taking part cannot be shut out
+     and (p_vis <> 'me' or (i.claimed_by_id is null and not exists (select 1 from wl_contrib c where c.item_id = i.id)))
+     -- 'givers' only means something for someone else's idea
+     and (p_vis <> 'givers' or (i.recipient_id is not null and i.recipient_id <> me));
   get diagnostics n = row_count;
   if n = 0 then raise exception 'not_allowed'; end if;
 end $$;
@@ -536,7 +562,9 @@ returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
   if not wl_reaches(p_id, me) or not wl_sees_list(me, p_recipient) then raise exception 'not_allowed'; end if;
-  update wl_items i set recipient_id = p_recipient, visible = (p_recipient = i.added_by_id)
+  -- a private open idea stays private (only its author) once given to someone
+  update wl_items i set recipient_id = p_recipient, visible = (p_recipient = i.added_by_id),
+      only_me = (not i.visible and p_recipient <> i.added_by_id)
    where i.id = p_id and i.recipient_id is null and i.given_at is null and (i.visible or i.added_by_id = me);
   get diagnostics n = row_count;
   if n = 0 then raise exception 'not_allowed'; end if;
@@ -619,7 +647,7 @@ returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); it wl_items%rowtype; v uuid[];
 begin
   select * into it from wl_items i where i.id = p_id;
-  if it.id is null or it.given_at is not null or it.archived or not (it.claimed_by_id = me or me = any (it.with_ids)) then raise exception 'not_allowed'; end if;
+  if it.id is null or it.given_at is not null or it.archived or it.only_me or not (it.claimed_by_id = me or me = any (it.with_ids)) then raise exception 'not_allowed'; end if;
   select coalesce(array_agg(x order by o), '{}') into v from (select distinct on (x) x, o from unnest(coalesce(p_with, '{}')) with ordinality u(x, o)
    where x <> it.claimed_by_id and x <> it.recipient_id and wl_in_circle(me, x) and wl_sees_list(x, it.recipient_id) order by x, o) q;
   if cardinality(v) <> (select count(distinct x) from unnest(coalesce(p_with, '{}')) x where x <> it.claimed_by_id) or cardinality(v) > 20 then
@@ -1008,7 +1036,7 @@ grant execute on function
   public.wl_feedback_list(),
   public.wl_feedback_status(uuid, text, text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
-  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[]),
+  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[], boolean),
   public.wl_idea_owned(uuid, text, boolean),
   public.wl_set_visible(uuid, boolean),
   public.wl_assign(uuid, uuid),
@@ -1019,6 +1047,7 @@ grant execute on function
   public.wl_mark_given(uuid, date),
   public.wl_add_history(uuid, text, date, uuid, text, uuid[]),
   public.wl_claim_with(uuid, uuid[]),
+  public.wl_set_vis(uuid, text),
   public.wl_set_givers(uuid, uuid[]),
   public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[], text),
   public.wl_set_volume(uuid, int, text),
