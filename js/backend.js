@@ -52,6 +52,7 @@ function remote(C) {
       catch (e) { if (String(e.message).includes('not_joined')) return null; throw e; }
     },
     call: (fn, args) => rpc('wl_' + fn, args),
+    async joinGroup(code) { return checked(await rpc('wl_join_group', { p_code: code })).group; },
     async uploadPhoto(blob) {
       const { data } = await sb.auth.getSession();
       const path = `${data.session.user.id}/${crypto.randomUUID()}.jpg`;
@@ -112,31 +113,55 @@ function demo() {
       { id: uid(), person_id: dad.id, added_by_id: dad.id, title: 'Blacksad', author: 'Juan Díaz Canales, Juanjo Guarnido', url: null, image_url: null, price: 16, notes: 'Hardcover, in French', total: 7, running: true,
         owned: [1, 2, 4], ordered: [3], archived: false, gifts: [] }
     ];
-    return { people, series, occasions: [xmas], items, config: { platforms: ['amazon', 'etsy', 'fnac', 'vinted', 'decathlon', 'local'], cities: ['Paris', 'Barcelona', 'Lyon'] } };
+    const ines = P('Inès', { city: 'Barcelona', interests: ['travel', 'yoga'], budget: 30 });
+    people.push(ines);
+    items.push(I(ines, ines, 'Yoga mat, cork', 45, 1, { tags: ['yoga'], occasion_id: null }));
+    const M = (p, admin = false) => ({ id: p.id, admin, show_list: true });
+    const groups = [
+      { id: uid(), name: 'Family', code: 'demo', open: true, created_by: mum.id, members: [M(mum, true), M(dad, true), M(lea, true), M(jo), M(sam)] },
+      { id: uid(), name: 'Friends', code: 'friends', open: false, created_by: lea.id, members: [M(lea, true), M(ines), { id: mum.id, admin: false, show_list: false }] }
+    ];
+    return { groups, people, series, occasions: [xmas], items, config: { platforms: ['amazon', 'etsy', 'fnac', 'vinted', 'decathlon', 'local'], cities: ['Paris', 'Barcelona', 'Lyon'] } };
   }
 
-  const load = () => { const d = store.get('demo') || (x => (store.set('demo', x), x))(seed()); d.series ||= []; return d; };
+  const load = () => {
+    const d = store.get('demo') || (x => (store.set('demo', x), x))(seed()); d.series ||= [];
+    d.groups ||= [{ id: uid(), name: 'Family', code: 'demo', open: true, created_by: null, members: d.people.map(p => ({ id: p.id, admin: !!p.linked, show_list: true })) }];
+    return d;
+  };
+  // the same rules as the database: who shares a group, whose list each group sees
+  const mine = (d, me) => d.groups.filter(g => g.members.some(m => m.id === me));
+  const inCircle = (d, me, pid) => pid === me || mine(d, me).some(g => g.members.some(m => m.id === pid));
+  const seesList = (d, me, pid, gs) => pid === me || mine(d, me).some(g => (!gs || gs.includes(g.id)) && g.members.some(m => m.id === pid && m.show_list));
+  const reaches = (d, me, i) => i.added_by_id === me || i.claimed_by_id === me || i.recipient_id === me || i.contributions.some(c => c.person_id === me)
+    || (i.recipient_id ? seesList(d, me, i.recipient_id, i.groups) : mine(d, me).some(g => (!i.groups || i.groups.includes(g.id)) && g.members.some(m => m.id === i.added_by_id)));
+  const myGroups = (d, me, gs) => { if (!gs || !gs.length) return null; const v = gs.filter(id => mine(d, me).some(g => g.id === id)); if (!v.length) fail('not_allowed'); return v; };
+  const adminOf = (d, me, gid) => { const g = d.groups.find(x => x.id === gid); if (!g || !g.members.some(m => m.id === me && m.admin)) fail('not_allowed'); return g; };
+  const codeOk = (d, code, gid) => { const c = String(code || '').trim(); if (c.length < 6) fail('code_short'); if (d.groups.some(g => g.id !== gid && g.code.toLowerCase() === c.toLowerCase())) fail('code_taken'); return c; };
+  const byCode = (d, code) => d.groups.find(g => g.code.toLowerCase() === String(code || '').trim().toLowerCase());
   const save = d => store.set('demo', d);
   const meId = () => store.get('demoMe');
   const fail = code => { throw new Error(code); };
   const viewer = d => { const m = meId(); if (!m || !d.people.some(p => p.id === m)) fail('not_joined'); return m; };
-  const canManage = (d, pid) => { const p = d.people.find(x => x.id === pid); return p && (p.id === meId() || !p.linked); };
+  const canManage = (d, pid) => { const p = d.people.find(x => x.id === pid); return p && (p.id === meId() || (!p.linked && inCircle(d, meId(), p.id))); };
   const trim = s => (s == null ? null : String(s).trim() || null);
 
   const shown = i => i.visible ?? (!i.recipient_id || i.recipient_id === i.added_by_id);
 
   function view(d, me) {
-    const visible = d.items.filter(i => i.given_at || (
+    const visible = d.items.filter(i => reaches(d, me, i) && (i.given_at || (
       (i.added_by_id === me || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me) || shown(i)
         || (i.recipient_id && i.recipient_id !== me && i.recipient_id !== i.added_by_id)) &&
-      (!i.archived || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me))));
+      (!i.archived || i.claimed_by_id === me || i.contributions.some(c => c.person_id === me)))));
     return {
       me, config: d.config,
-      people: d.people.slice().sort((a, b) => a.name.localeCompare(b.name)).map(({ pin, ...p }) => p),
-      series: d.series.filter(s => !s.archived || (s.person_id !== me && s.gifts.some(g => g.person_id === me)))
+      groups: mine(d, me).map(g => ({ id: g.id, name: g.name, open: g.open, created_by: g.created_by,
+        code: g.open || g.members.some(m => m.id === me && m.admin) ? g.code : null, members: g.members.map(m => ({ ...m })) })),
+      people: d.people.filter(p => inCircle(d, me, p.id)).sort((a, b) => a.name.localeCompare(b.name)).map(({ pin, ...p }) => ({ ...p, list_shown: seesList(d, me, p.id) })),
+      series: d.series.filter(s => (!s.archived && (s.added_by_id === me || seesList(d, me, s.person_id))) || (s.person_id !== me && s.gifts.some(g => g.person_id === me)))
         .map(s => ({ ...s, owned: [...s.owned], ordered: [...s.ordered], gifts: s.person_id === me ? [] : s.gifts.map(g => ({ ...g })).sort((a, b) => a.volume - b.volume) }))
         .sort((a, b) => a.title.localeCompare(b.title)),
-      occasions: d.occasions.slice().sort((a, b) => a.date.localeCompare(b.date)),
+      occasions: d.occasions.filter(o => !o.person_id || inCircle(d, me, o.person_id)).sort((a, b) => a.date.localeCompare(b.date)),
       items: visible.map(i => {
         const secret = i.recipient_id === me && !i.given_at;
         return { ...i, visible: shown(i), claimed_by_id: secret ? null : i.claimed_by_id, purchased: secret ? false : i.purchased,
@@ -192,11 +217,63 @@ function demo() {
       s.owned = vols([...s.owned, p_volume], s.total); s.ordered = s.ordered.filter(v => v !== p_volume);
       dropEmpty(d);
     },
-    add_member(d, me, { p_name }) {
+    send_feedback(d, me, { p_kind, p_body, p_page, p_device }) {
+      const body = trim(p_body); if (!body || body.length < 3 || !['bug', 'idea'].includes(p_kind)) fail('not_allowed');
+      (d.feedback ||= []).push({ id: uid(), person_id: me, kind: p_kind, body, page: p_page, device: p_device, status: 'new', reply: null, created_at: new Date().toISOString() });
+    },
+    feedback_list(d, me) {
+      const first = d.groups[0], admin = !!first?.members.some(m => m.id === me && m.admin);
+      return { admin, items: (d.feedback || []).filter(f => admin || f.person_id === me).slice().reverse().map(f => ({ ...f, mine: f.person_id === me,
+        author: admin ? d.people.find(p => p.id === f.person_id)?.name || '?' : null, device: admin ? f.device : null })) };
+    },
+    feedback_status(d, me, { p_id, p_status, p_reply }) {
+      if (!fns.feedback_list(d, me).admin) fail('not_allowed');
+      Object.assign((d.feedback || []).find(f => f.id === p_id) || {}, { status: p_status, reply: trim(p_reply) });
+    },
+    create_group(d, me, { p_name, p_code }) {
+      const g = { id: uid(), name: trim(p_name), code: codeOk(d, p_code, null), open: true, created_by: me, members: [{ id: me, admin: true, show_list: true }] };
+      if (!g.name) fail('name_required');
+      d.groups.push(g); return g.id;
+    },
+    save_group(d, me, { p_id, p_name, p_code, p_open }) {
+      const g = adminOf(d, me, p_id);
+      Object.assign(g, { name: trim(p_name) || g.name, code: codeOk(d, p_code, p_id), open: p_open ?? g.open });
+    },
+    delete_group(d, me, { p_id }) {
+      adminOf(d, me, p_id);
+      d.groups = d.groups.filter(g => g.id !== p_id);
+      d.items.forEach(i => { if (i.groups) i.groups = i.groups.filter(x => x !== p_id); });
+    },
+    group_add(d, me, { p_group, p_person }) {
+      const g = d.groups.find(x => x.id === p_group);
+      if (!g || !g.members.some(m => m.id === me && (m.admin || g.open)) || !inCircle(d, me, p_person)) fail('not_allowed');
+      if (!g.members.some(m => m.id === p_person)) g.members.push({ id: p_person, admin: false, show_list: true });
+    },
+    group_remove(d, me, { p_group, p_person }) {
+      const g = d.groups.find(x => x.id === p_group);
+      if (!g || !(p_person === me || g.members.some(m => m.id === me && m.admin))) fail('not_allowed');
+      g.members = g.members.filter(m => m.id !== p_person);
+      if (!g.members.length) fns.delete_group(d, me, { p_id: g.id }, true);
+      else if (!g.members.some(m => m.admin)) g.members[0].admin = true;
+    },
+    group_admin(d, me, { p_group, p_person, p_admin }) {
+      const g = adminOf(d, me, p_group);
+      if (!p_admin && !g.members.some(m => m.admin && m.id !== p_person)) fail('last_admin');
+      const m = g.members.find(x => x.id === p_person); if (m) m.admin = p_admin;
+    },
+    group_show(d, me, { p_group, p_person, p_show }) {
+      if (!canManage(d, p_person)) fail('not_allowed');
+      const m = d.groups.find(x => x.id === p_group)?.members.find(x => x.id === p_person);
+      if (!m) fail('not_allowed'); m.show_list = p_show !== false;
+    },
+    add_member(d, me, { p_name, p_group }) {
+      const gid = p_group || mine(d, me).find(g => g.open || g.members.some(m => m.id === me && m.admin))?.id;
+      const g = d.groups.find(x => x.id === gid);
+      if (!g || !g.members.some(m => m.id === me && (m.admin || g.open))) fail('not_allowed');
       const n = trim(p_name); if (!n) fail('name_required');
       if (d.people.some(p => p.name.toLowerCase() === n.toLowerCase())) fail('name_taken');
       const p = { id: uid(), name: n, linked: false, birthday: null, city: null, age_group: null, interests: [], sizes: null, dislikes: null, budget: null };
-      d.people.push(p); return p.id;
+      d.people.push(p); g.members.push({ id: p.id, admin: false, show_list: true }); return p.id;
     },
     reset_pin(d, me, { p_person }) {
       const p = d.people.find(x => x.id === p_person); if (p) p.pin = null;
@@ -207,7 +284,7 @@ function demo() {
       p.owned_ideas = [...(p.owned_ideas || []).filter(x => x !== p_idea), ...(p_owned ? [p_idea] : [])];
     },
     save_profile(d, me, a) {
-      if (!canManage(d, a.p_person)) fail('not_allowed');
+      if (!canManage(d, a.p_person) || !inCircle(d, me, a.p_person)) fail('not_allowed');
       Object.assign(d.people.find(p => p.id === a.p_person), {
         name: trim(a.p_name), birthday: a.p_birthday || null, city: trim(a.p_city), age_group: a.p_age_group || null,
         interests: a.p_interests || [], sizes: trim(a.p_sizes), dislikes: trim(a.p_dislikes), budget: a.p_budget
@@ -217,6 +294,8 @@ function demo() {
       const f = { recipient_id: a.p_recipient || null, title: trim(a.p_title), url: trim(a.p_url), image_url: trim(a.p_image_url),
         price: a.p_price, notes: trim(a.p_notes), priority: a.p_priority || 2, tags: a.p_tags || [], shop: trim(a.p_shop),
         city: trim(a.p_city), occasion_id: a.p_occasion || null, visible: a.p_visible };
+      if (f.recipient_id && !seesList(d, me, f.recipient_id)) fail('not_allowed');
+      if (a.p_groups) f.groups = myGroups(d, me, a.p_groups);
       if (!a.p_id) {
         const it = { id: uid(), added_by_id: me, claimed_by_id: null, purchased: false, archived: false, given_at: null, given_by_id: null,
           created_at: new Date().toISOString(), contributions: [], ...f };
@@ -245,6 +324,7 @@ function demo() {
     claim(d, me, { p_id, p_claim }) {
       const it = d.items.find(i => i.id === p_id);
       if (p_claim) {
+        if (it && !reaches(d, me, it)) fail('not_allowed');
         if (!it || !it.recipient_id || it.recipient_id === me || it.claimed_by_id || it.archived || it.given_at || it.contributions.length) fail('already_claimed');
         it.claimed_by_id = me;
       } else if (it && it.claimed_by_id === me && !it.given_at) {
@@ -255,6 +335,7 @@ function demo() {
     contribute(d, me, { p_id, p_amount }) {
       const it = d.items.find(i => i.id === p_id);
       if (!it) return;
+      if (!reaches(d, me, it)) fail('not_allowed');
       if (!p_amount || p_amount <= 0) {
         it.contributions = it.contributions.filter(c => c.person_id !== me);
         if (it.archived && !it.contributions.length) d.items = d.items.filter(i => i !== it);
@@ -295,19 +376,23 @@ function demo() {
     kind: 'demo',
     features: { ai: false, preview: false },
     async names(code) {
-      if (code.toLowerCase() !== 'demo') fail('bad_code');
-      return load().people.map(p => ({ id: p.id, name: p.name, has_pin: !!p.pin }));
+      const d = load(), g = byCode(d, code); if (!g) fail('bad_code');
+      return d.people.filter(p => g.members.some(m => m.id === p.id)).map(p => ({ id: p.id, name: p.name, has_pin: !!p.pin }));
+    },
+    async joinGroup(code) {
+      const d = load(), me = viewer(d), g = byCode(d, code); if (!g) fail('bad_code');
+      if (!g.members.some(m => m.id === me)) g.members.push({ id: me, admin: false, show_list: true });
+      save(d); return g.id;
     },
     async join(code, person, name, pin) {
-      if (code.toLowerCase() !== 'demo') fail('bad_code');
+      const d = load(), g = byCode(d, code); if (!g) fail('bad_code');
       if (!/^[0-9]{4}$/.test(pin || '')) fail('pin_format');
-      const d = load();
-      let p = d.people.find(x => x.id === person);
+      let p = d.people.find(x => x.id === person && g.members.some(m => m.id === x.id));
       if (!p) {
         const n = trim(name); if (!n) fail('name_required');
         if (d.people.some(x => x.name.toLowerCase() === n.toLowerCase())) fail('name_taken');
         p = { id: uid(), name: n, linked: true, birthday: null, city: null, age_group: null, interests: [], sizes: null, dislikes: null, budget: null };
-        d.people.push(p);
+        d.people.push(p); g.members.push({ id: p.id, admin: !g.members.some(m => m.admin), show_list: true });
       }
       if (p.pin && p.pin !== pin) fail('bad_pin');
       p.pin = pin; p.linked = true; save(d); store.set('demoMe', p.id); return p.id;

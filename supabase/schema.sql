@@ -140,6 +140,23 @@ create table if not exists public.wl_members (
 create index if not exists wl_members_person on public.wl_members (person_id);
 -- null: every group that sees the list; otherwise only these groups
 alter table public.wl_items add column if not exists groups uuid[];
+-- several givers: people buying it with whoever took it, and everyone who gave it (history)
+alter table public.wl_items add column if not exists with_ids uuid[] not null default '{}';
+alter table public.wl_items add column if not exists given_by_ids uuid[];
+update public.wl_items set given_by_ids = array[given_by_id] where given_by_ids is null and given_by_id is not null;
+
+-- bug reports and ideas for the site, read by the admins of the first group
+create table if not exists public.wl_feedback (
+  id         uuid primary key default gen_random_uuid(),
+  person_id  uuid references public.wl_people(id) on delete set null,
+  kind       text not null check (kind in ('bug', 'idea')),
+  body       text not null check (char_length(btrim(body)) between 3 and 2000),
+  page       text check (page is null or char_length(page) <= 60),
+  device     text check (device is null or char_length(device) <= 200),
+  status     text not null default 'new' check (status in ('new', 'planned', 'done', 'no')),
+  reply      text check (reply is null or char_length(reply) <= 1000),
+  created_at timestamptz not null default now()
+);
 
 create table if not exists public.wl_contrib (
   item_id    uuid not null references public.wl_items(id) on delete cascade,
@@ -197,6 +214,7 @@ alter table public.wl_series    enable row level security;
 alter table public.wl_series_gifts enable row level security;
 alter table public.wl_groups    enable row level security;
 alter table public.wl_members   enable row level security;
+alter table public.wl_feedback  enable row level security;
 revoke all on public.wl_config, public.wl_people, public.wl_occasions, public.wl_items,
               public.wl_contrib, public.wl_ai_usage, public.wl_sessions, public.wl_tries,
               public.wl_series, public.wl_series_gifts from anon, authenticated;
@@ -238,7 +256,7 @@ $$;
 create or replace function public.wl_reaches(p_id uuid, p_me uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from wl_items i where i.id = p_id and (
-    i.added_by_id = p_me or i.claimed_by_id = p_me or i.recipient_id = p_me
+    i.added_by_id = p_me or i.claimed_by_id = p_me or p_me = any (i.with_ids) or i.recipient_id = p_me
     or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = p_me)
     or (i.recipient_id is not null and wl_sees_list(p_me, i.recipient_id, i.groups))
     or (i.recipient_id is null and exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
@@ -396,6 +414,8 @@ begin
           'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived, 'visible', i.visible,
           'given_at', i.given_at, 'created_at', i.created_at, 'groups', i.groups,
           'given_by_id', case when i.given_at is not null then i.given_by_id end,
+          'given_by_ids', case when i.given_at is not null then coalesce(i.given_by_ids, array_remove(array[i.given_by_id], null)) end,
+          'with_ids', case when i.recipient_id = me and i.given_at is null then '{}'::uuid[] else i.with_ids end,
           'claimed_by_id', case when i.recipient_id = me and i.given_at is null then null else i.claimed_by_id end,
           'purchased', case when i.recipient_id = me and i.given_at is null then false else i.purchased end,
           'contributions', case when i.recipient_id = me and i.given_at is null then '[]'::jsonb else
@@ -405,11 +425,11 @@ begin
       from wl_items i
       where wl_reaches(i.id, me) and (i.given_at is not null
          or (
-              (i.added_by_id = me or i.claimed_by_id = me
+              (i.added_by_id = me or i.claimed_by_id = me or me = any (i.with_ids)
                or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me)
                or i.visible
                or (i.recipient_id is not null and i.recipient_id <> me and i.recipient_id <> i.added_by_id))
-              and (not i.archived or i.claimed_by_id = me
+              and (not i.archived or i.claimed_by_id = me or me = any (i.with_ids)
                    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me))
             ))), '[]'::jsonb),
     'series', coalesce((select jsonb_agg(
@@ -528,7 +548,7 @@ returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); it wl_items%rowtype;
 begin
   select * into it from wl_items i where i.id = p_id;
-  if it.id is null or not (it.added_by_id = me or (it.given_at is not null and it.given_by_id = me)) then
+  if it.id is null or not (it.added_by_id = me or (it.given_at is not null and me = any (coalesce(it.given_by_ids, array[it.given_by_id])))) then
     raise exception 'not_allowed';
   end if;
   if it.given_at is null and (
@@ -553,6 +573,10 @@ begin
     get diagnostics n = row_count;
     if n = 0 then raise exception 'already_claimed'; end if;
   else
+    -- someone buying it with others: they leave, the others keep it
+    update wl_items i set with_ids = array_remove(i.with_ids, me) where i.id = p_id and me = any (i.with_ids) and i.given_at is null;
+    update wl_items i set claimed_by_id = i.with_ids[1], with_ids = i.with_ids[2:]
+     where i.id = p_id and i.claimed_by_id = me and cardinality(i.with_ids) > 0 and i.given_at is null;
     delete from wl_items i where i.id = p_id and i.claimed_by_id = me and i.archived;
     update wl_items i set claimed_by_id = null, purchased = false
      where i.id = p_id and i.claimed_by_id = me and i.given_at is null;
@@ -586,30 +610,67 @@ returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer();
 begin
   update wl_items i set purchased = p_value
-   where i.id = p_id and (i.claimed_by_id = me or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me));
+   where i.id = p_id and (i.claimed_by_id = me or me = any (i.with_ids) or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me));
+end $$;
+
+-- whoever took a gift can add the people buying it with them (they must see that list too)
+create or replace function public.wl_claim_with(p_id uuid, p_with uuid[])
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); it wl_items%rowtype; v uuid[];
+begin
+  select * into it from wl_items i where i.id = p_id;
+  if it.id is null or it.given_at is not null or it.archived or not (it.claimed_by_id = me or me = any (it.with_ids)) then raise exception 'not_allowed'; end if;
+  select coalesce(array_agg(x order by o), '{}') into v from (select distinct on (x) x, o from unnest(coalesce(p_with, '{}')) with ordinality u(x, o)
+   where x <> it.claimed_by_id and x <> it.recipient_id and wl_in_circle(me, x) and wl_sees_list(x, it.recipient_id) order by x, o) q;
+  if cardinality(v) <> (select count(distinct x) from unnest(coalesce(p_with, '{}')) x where x <> it.claimed_by_id) or cardinality(v) > 20 then
+    raise exception 'not_allowed';
+  end if;
+  update wl_items i set with_ids = v where i.id = p_id;
+end $$;
+
+-- the givers of a gift in the history: whoever recorded it, or one of its givers
+create or replace function public.wl_set_givers(p_id uuid, p_givers uuid[])
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); it wl_items%rowtype; v uuid[];
+begin
+  select * into it from wl_items i where i.id = p_id;
+  if it.id is null or it.given_at is null
+     or not (it.added_by_id = me or me = any (coalesce(it.given_by_ids, array[it.given_by_id]))) then raise exception 'not_allowed'; end if;
+  select array_agg(x order by o) into v from (select distinct on (x) x, o from unnest(p_givers) with ordinality u(x, o)
+    where wl_in_circle(me, x) and x <> it.recipient_id order by x, o) q;
+  if v is null or cardinality(v) <> (select count(distinct x) from unnest(p_givers) x) or cardinality(v) > 20 then raise exception 'not_allowed'; end if;
+  update wl_items i set given_by_ids = v, given_by_id = v[1] where i.id = p_id;
 end $$;
 
 -- after the occasion: move the gift to the shared history
+-- everyone who bought it together or chipped in becomes a giver
 create or replace function public.wl_mark_given(p_id uuid, p_date date)
 returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
-  update wl_items i set given_at = coalesce(p_date, current_date), given_by_id = me, purchased = true, archived = false
+  update wl_items i set given_at = coalesce(p_date, current_date), given_by_id = me, purchased = true, archived = false,
+    given_by_ids = (select array_agg(x order by o) from (
+        select distinct on (x) x, o from unnest(array[me, i.claimed_by_id] || i.with_ids
+          || coalesce((select array_agg(c.person_id order by c.created_at) from wl_contrib c where c.item_id = i.id), '{}')) with ordinality u(x, o)
+        where x is not null order by x, o) q)
    where i.id = p_id and i.given_at is null and i.recipient_id is not null
-     and (i.claimed_by_id = me or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me));
+     and (i.claimed_by_id = me or me = any (i.with_ids) or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me));
   get diagnostics n = row_count;
   if n = 0 then raise exception 'not_allowed'; end if;
 end $$;
 
 -- record a gift from before the app existed
-create or replace function public.wl_add_history(p_recipient uuid, p_title text, p_given_at date, p_giver uuid, p_notes text)
+drop function if exists public.wl_add_history(uuid, text, date, uuid, text);
+create or replace function public.wl_add_history(p_recipient uuid, p_title text, p_given_at date, p_giver uuid, p_notes text,
+  p_givers uuid[] default null)      -- several givers; replaces p_giver when given
 returns uuid language plpgsql security definer set search_path = public as $$
-declare me uuid := wl_viewer(); v uuid;
+declare me uuid := wl_viewer(); v uuid; g uuid[] := coalesce(nullif(p_givers, '{}'), array[coalesce(p_giver, me)]);
 begin
-  if not wl_in_circle(me, p_recipient) or (p_giver is not null and not wl_in_circle(me, p_giver)) then raise exception 'not_allowed'; end if;
+  if not wl_in_circle(me, p_recipient) then raise exception 'not_allowed'; end if;
   insert into wl_items (recipient_id, added_by_id, title, notes, given_at, given_by_id, purchased)
-  values (p_recipient, me, btrim(p_title), nullif(btrim(p_notes), ''), coalesce(p_given_at, current_date), coalesce(p_giver, me), true)
+  values (p_recipient, me, btrim(p_title), nullif(btrim(p_notes), ''), coalesce(p_given_at, current_date), g[1], true)
   returning id into v;
+  perform wl_set_givers(v, g);
   return v;
 end $$;
 
@@ -713,8 +774,8 @@ begin
   delete from wl_series_gifts g where g.series_id = p_id and g.volume = p_volume and g.person_id = me;
   get diagnostics n = row_count;
   if n = 0 then raise exception 'not_allowed'; end if;
-  insert into wl_items (recipient_id, added_by_id, title, image_url, price, given_at, given_by_id, purchased)
-  select s.person_id, me, btrim(s.title) || ' #' || p_volume, s.image_url, s.price, coalesce(p_date, current_date), me, true
+  insert into wl_items (recipient_id, added_by_id, title, image_url, price, given_at, given_by_id, given_by_ids, purchased)
+  select s.person_id, me, btrim(s.title) || ' #' || p_volume, s.image_url, s.price, coalesce(p_date, current_date), me, array[me], true
     from wl_series s where s.id = p_id;
   update wl_series s set owned = wl_volumes(s.owned || p_volume, greatest(s.total, p_volume)),
     ordered = array_remove(s.ordered, p_volume), total = greatest(s.total, p_volume)
@@ -863,6 +924,46 @@ begin
   return jsonb_build_object('group', grp);
 end $$;
 
+-- ---------- bugs and ideas ----------
+-- the people who look after the site: admins of the oldest group
+create or replace function public.wl_site_admin(p_me uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from wl_members m where m.person_id = p_me and m.admin
+    and m.group_id = (select g.id from wl_groups g order by g.created_at limit 1));
+$$;
+
+create or replace function public.wl_send_feedback(p_kind text, p_body text, p_page text, p_device text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); v uuid;
+begin
+  if (select count(*) from wl_feedback f where f.person_id = me and f.created_at > now() - interval '1 day') >= 20 then
+    raise exception 'too_many';
+  end if;
+  insert into wl_feedback (person_id, kind, body, page, device)
+  values (me, p_kind, btrim(p_body), left(nullif(btrim(p_page), ''), 60), left(nullif(btrim(p_device), ''), 200))
+  returning id into v;
+  return v;
+end $$;
+
+-- your own requests, or all of them for the site admins
+create or replace function public.wl_feedback_list()
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare me uuid := wl_viewer(); adm boolean := wl_site_admin(me);
+begin
+  return jsonb_build_object('admin', adm, 'items', coalesce((select jsonb_agg(jsonb_build_object(
+      'id', f.id, 'kind', f.kind, 'body', f.body, 'page', f.page, 'device', case when adm then f.device end,
+      'status', f.status, 'reply', f.reply, 'created_at', f.created_at, 'mine', f.person_id = me,
+      'author', case when adm then coalesce((select p.name from wl_people p where p.id = f.person_id), '?') end)
+    order by f.created_at desc) from wl_feedback f where adm or f.person_id = me), '[]'::jsonb));
+end $$;
+
+create or replace function public.wl_feedback_status(p_id uuid, p_status text, p_reply text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if not wl_site_admin(wl_viewer()) then raise exception 'not_allowed'; end if;
+  update wl_feedback f set status = p_status, reply = nullif(btrim(p_reply), '') where f.id = p_id;
+end $$;
+
 -- ---------- AI recommendations (used by the "recommend" edge function) ----------
 -- Counts one AI request for the caller; refuses past 25 a day per person.
 create or replace function public.wl_ai_tick()
@@ -903,6 +1004,9 @@ grant execute on function
   public.wl_group_admin(uuid, uuid, boolean),
   public.wl_group_show(uuid, uuid, boolean),
   public.wl_join_group(text),
+  public.wl_send_feedback(text, text, text, text),
+  public.wl_feedback_list(),
+  public.wl_feedback_status(uuid, text, text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
   public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[]),
   public.wl_idea_owned(uuid, text, boolean),
@@ -913,7 +1017,9 @@ grant execute on function
   public.wl_contribute(uuid, numeric),
   public.wl_set_purchased(uuid, boolean),
   public.wl_mark_given(uuid, date),
-  public.wl_add_history(uuid, text, date, uuid, text),
+  public.wl_add_history(uuid, text, date, uuid, text, uuid[]),
+  public.wl_claim_with(uuid, uuid[]),
+  public.wl_set_givers(uuid, uuid[]),
   public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[], text),
   public.wl_set_volume(uuid, int, text),
   public.wl_delete_series(uuid),

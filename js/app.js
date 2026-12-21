@@ -128,7 +128,7 @@ function toast(msg) {
   const el = $('#toast'); el.textContent = msg; el.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 3400);
 }
-const ERRS = ['bad_code', 'too_many', 'bad_pin', 'pin_locked', 'pin_format', 'not_joined', 'already_claimed', 'not_allowed', 'name_taken', 'name_required', 'ai_limit', 'ai_not_configured', 'ai_refused', 'ai_busy', 'ai_error', 'preview_unavailable', 'bad_settings'];
+const ERRS = ['code_short', 'code_taken', 'last_admin', 'bad_code', 'too_many', 'bad_pin', 'pin_locked', 'pin_format', 'not_joined', 'already_claimed', 'not_allowed', 'name_taken', 'name_required', 'ai_limit', 'ai_not_configured', 'ai_refused', 'ai_busy', 'ai_error', 'preview_unavailable', 'bad_settings'];
 function fail(e) {
   const key = ERRS.find(k => String(e?.message).includes(k));
   toast(key ? t('err_' + key) : t('err_network'));
@@ -144,7 +144,7 @@ function show(screen) {
 }
 
 function applyState(st) {
-  Object.assign(S, { me: st.me, people: st.people, items: st.items, series: st.series || [], occasions: st.occasions, config: st.config || {} });
+  Object.assign(S, { groups: st.groups || [], me: st.me, people: st.people, items: st.items, series: st.series || [], occasions: st.occasions, config: st.config || {} });
 }
 async function reload() {
   const st = await api.state();
@@ -233,7 +233,7 @@ const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${v =
 const tagToggles = (name, selected) => `<div class="toggles">${[...Object.keys(TAGS), ...selected.filter(x => !TAGS[x])].map(id =>
   `<label class="tog"><input type="checkbox" name="${name}" value="${esc(id)}"${selected.includes(id) ? ' checked' : ''}><span>${esc(tagLabel(id, getLang()))}</span></label>`).join('')}</div>`;
 const checked = name => [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(x => x.value);
-const peopleOpts = (sel, extra = []) => opts([...extra, ...S.people.map(p => [p.id, p.id === S.me ? t('meName', { name: p.name }) : p.name])], sel);
+const peopleOpts = (sel, extra = []) => opts([...extra, ...S.people.filter(p => p.list_shown !== false || p.id === sel).map(p => [p.id, p.id === S.me ? t('meName', { name: p.name }) : p.name])], sel);
 
 /* ---------------- header and tabs ---------------- */
 function renderHeader() {
@@ -255,7 +255,7 @@ function renderTabs() {
   const toBuy = S.items.filter(i => !i.given_at && !i.archived && (i.claimed_by_id === S.me || myShare(i)) && !i.purchased).length
     + S.series.filter(s => !s.archived).reduce((n, s) => n + myVols(s).filter(g => !g.purchased).length, 0);
   const pool = S.items.filter(i => !i.recipient_id && !i.given_at).length;
-  const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', t('family')]];
+  const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', groupsLabel()]];
   $('#tabs').innerHTML = tabs.map(([id, label, c]) =>
     `<button type="button" data-view="${esc(id)}" aria-current="${id === S.view}">${esc(label)}${c ? `<span class="count">${c}</span>` : ''}</button>`).join('');
   // on a phone the tabs scroll sideways: keep the open one in sight
@@ -272,6 +272,7 @@ function render() {
   const v = S.view;
   if (S.selView !== v) { S.sel = null; S.selView = v; }      // selecting ends when you leave the list
   $('#view').innerHTML = v === 'pool' ? viewPool() : v === 'shopping' ? viewShopping() : v === 'history' ? viewHistory() : v === 'family' ? viewFamily() : viewPerson(v);
+  if (v === 'family') loadFeedback();
   if (P(v)) { renderList(); renderRecs(); }
   else if (v === 'pool') renderSelBar();
 }
@@ -345,7 +346,7 @@ function card(i, extra = '') {
     <div class="body">
       ${S.sel && own && !i.archived && !i.given_at ? `<label class="check pick"><input type="checkbox" data-act="pick" data-id="${id}"${S.sel.has(i.id) ? ' checked' : ''}> ${t('pick')}</label>` : ''}
       <h3>${title}</h3>
-      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}${vis}</div>
+      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}${vis}${i.groups && i.added_by_id === S.me && S.groups.length > 1 ? `<span class="tag line">👥 ${esc(i.groups.map(groupName).join(', ') || t('noGroup'))}</span>` : ''}</div>
       ${past ? `<p class="warn">${t('givenBefore', { title: esc(past.title), year: parseD(past.given_at).getFullYear() })}</p>` : ''}
       ${i.notes ? `<p class="notes">${esc(i.notes)}</p>` : ''}
       ${group}${where}${extra}
@@ -416,6 +417,7 @@ function viewPerson(pid) {
       <button type="button" class="btn ghost" data-act="quick" data-for="${esc(pid)}">⚡ ${t('quickAdd')}</button></div>
   </div>
   <div class="profile">${profileChips(p)}${canManage(pid) ? `<button type="button" class="link" data-act="profile" data-id="${esc(pid)}">${t('editProfile')}</button>` : ''}</div>
+  ${!mine && p.list_shown === false ? `<p class="warn">${t('listHidden', { name: esc(p.name) })}</p>` : ''}
   ${viewSeries(pid)}
   <div class="tools">
     <input id="q" type="search" placeholder="${t('search')}" aria-label="${t('search')}" value="${esc(f.q)}">
@@ -847,8 +849,10 @@ function viewFamily() {
   const occ = occasionsAll();
   const sel = new Set(platforms());
   return `
-  <div class="listHead"><div><h2>${t('family')}</h2><p class="note">${t('familyNote')}</p></div>${installed() ? '' : `<button type="button" class="btn ghost" data-act="installGuide">📱 ${t('installLink')}</button>`}</div>
+  <div class="listHead"><div><h2>${esc(groupsLabel())}</h2><p class="note">${t(S.groups.length > 1 ? 'groupsPageNote' : 'familyNote')}</p></div><div class="row"><button type="button" class="btn ghost" data-act="feedback">💬 ${t('fbButton')}</button>${installed() ? '' : `<button type="button" class="btn ghost" data-act="installGuide">📱 ${t('installLink')}</button>`}</div></div>
   <div class="panels">
+    ${viewGroups()}
+    <section class="box wide" id="fbBox" hidden></section>
     <section class="box">
       <div class="boxHead"><h3>${t('occasions')}</h3><button type="button" class="btn small" data-act="addOcc">${t('addOccasion')}</button></div>
       <ul class="rows">${occ.map(o => {
@@ -856,12 +860,6 @@ function viewFamily() {
         return `<li><span><b>${esc(o.name)}</b><br><small>${esc(fmtDate(o.date))} · ${n < 0 ? t('past') : n === 0 ? t('todayShort') : t('inDays', { n })}${o.person_id && !o.bday ? ' · ' + esc(nameOf(o.person_id)) : ''}</small></span>
           ${o.real ? `<span><button type="button" class="link" data-act="editOcc" data-id="${esc(o.id)}">${t('edit')}</button><button type="button" class="link" data-act="delOcc" data-id="${esc(o.id)}">${t('remove')}</button></span>` : `<small class="note">${t('fromProfile')}</small>`}</li>`;
       }).join('') || `<li class="note">${t('noOccasions')}</li>`}</ul>
-    </section>
-    <section class="box">
-      <div class="boxHead"><h3>${t('members')}</h3><button type="button" class="btn small" data-act="addMember">${t('addMember')}</button></div>
-      <ul class="rows">${S.people.map(p => `<li><span><b>${esc(p.name)}</b>${p.id === S.me ? ` (${t('you')})` : ''}<br><small>${p.linked ? t('hasAccount') : t('managed')}${p.city ? ' · ' + esc(p.city) : ''}</small></span>
-        <span>${canManage(p.id) ? `<button type="button" class="link" data-act="profile" data-id="${esc(p.id)}">${t('editProfile')}</button>` : ''}
-        ${p.linked ? `<button type="button" class="link" data-act="resetPin" data-id="${esc(p.id)}">${t('resetPin')}</button>` : ''}</span></li>`).join('')}</ul>
     </section>
     <section class="box wide">
       <h3>${t('whereWeShop')}</h3><p class="note">${t('whereNote')}</p>
@@ -881,6 +879,163 @@ function viewFamily() {
   </div>`;
 }
 
+/* ---------------- groups ---------------- */
+const groupsLabel = () => S.groups.length === 1 ? S.groups[0].name : S.groups.length ? t('groupsTab') : t('family');
+const G = id => S.groups.find(g => g.id === id);
+const groupName = id => G(id)?.name || '?';
+const amAdmin = g => !!g.members.find(m => m.id === S.me)?.admin;
+const canAddTo = g => amAdmin(g) || g.open;
+// all boxes ticked = every group ('{}'); only on the form when there is more than one group
+const groupsArg = () => {
+  const boxes = [...document.querySelectorAll('input[name="fgrp"]')];
+  if (!boxes.length) return {};
+  const on = boxes.filter(b => b.checked).map(b => b.value);
+  return { p_groups: on.length === boxes.length ? [] : on };
+};
+const inviteLink = g => location.origin + location.pathname + location.search + '#join=' + encodeURIComponent(g.code);
+function viewGroups() {
+  return `<section class="box wide groups">
+    <div class="boxHead"><h3>${t('groupsTitle')}</h3><span class="row">
+      <button type="button" class="btn small" data-act="newGroup">+ ${t('newGroup')}</button>
+      <button type="button" class="btn ghost small" data-act="joinGroup">${t('joinGroup')}</button></span></div>
+    <p class="note">${t('groupsNote')}</p>
+    ${S.groups.map(g => {
+      const admin = amAdmin(g), mine = g.members.find(m => m.id === S.me);
+      return `<article class="group">
+        <div class="boxHead"><h4>👥 ${esc(g.name)} <small class="note">· ${(g.members.length === 1 ? t('onePerson') : t('nPeople', { n: g.members.length }))}${g.open ? '' : ' · ' + t('adminsOnly')}</small></h4>
+          <span class="row">${g.code ? `<button type="button" class="btn small" data-act="invite" data-g="${esc(g.id)}">${t('invite')}</button>` : ''}
+          ${canAddTo(g) ? `<button type="button" class="btn ghost small" data-act="addToGroup" data-g="${esc(g.id)}">${t('addPerson')}</button>` : ''}
+          ${admin ? `<button type="button" class="btn ghost small" data-act="editGroup" data-g="${esc(g.id)}">${t('settings')}</button>` : ''}</span></div>
+        <label class="check showList"><input type="checkbox" data-act="showList" data-g="${esc(g.id)}"${mine?.show_list !== false ? ' checked' : ''}> ${t('showMyList', { group: esc(g.name) })}</label>
+        <ul class="rows">${g.members.map(m => {
+          const p = P(m.id); if (!p) return '';
+          return `<li><span><b>${esc(p.name)}</b>${p.id === S.me ? ` (${t('you')})` : ''}${m.admin ? ` <span class="tag line">${t('admin')}</span>` : ''}${!m.show_list ? ` <span class="tag line">🔒 ${t('listPrivateHere')}</span>` : ''}<br><small>${p.linked ? t('hasAccount') : t('managed')}${p.city ? ' · ' + esc(p.city) : ''}</small></span>
+            <span>${canManage(p.id) ? `<button type="button" class="link" data-act="profile" data-id="${esc(p.id)}">${t('editProfile')}</button>` : ''}
+            ${p.linked ? `<button type="button" class="link" data-act="resetPin" data-id="${esc(p.id)}">${t('resetPin')}</button>` : ''}
+            ${admin && p.id !== S.me ? `<button type="button" class="link" data-act="groupAdmin" data-g="${esc(g.id)}" data-id="${esc(p.id)}" data-v="${m.admin ? '' : '1'}">${t(m.admin ? 'unmakeAdmin' : 'makeAdmin')}</button>
+              <button type="button" class="link" data-act="groupRemove" data-g="${esc(g.id)}" data-id="${esc(p.id)}">${t('removeFromGroup')}</button>` : ''}
+            ${p.id === S.me ? `<button type="button" class="link" data-act="groupRemove" data-g="${esc(g.id)}" data-id="${esc(p.id)}">${t('leaveGroup')}</button>` : ''}</span></li>`;
+        }).join('')}</ul></article>`;
+    }).join('') || `<p class="note">${t('noGroups')}</p>`}
+  </section>`;
+}
+const newCode = () => { const w = 'abcdefghjkmnpqrstuvwxyz23456789', b = crypto.getRandomValues(new Uint8Array(10)); return [...b].map(x => w[x % w.length]).join('').replace(/(.{5})(.{5})/, '$1-$2'); };
+function groupDialog(g) {
+  openDialog(g ? t('groupSettings', { name: g.name }) : t('newGroup'), `
+    <label>${t('groupName')} <input id="gName" maxlength="40" required value="${esc(g?.name || '')}" placeholder="${t('groupNamePh')}"></label>
+    <label>${t('groupCode')}<span class="inline"><input id="gCode" minlength="6" maxlength="100" required autocomplete="off" value="${esc(g?.code || newCode())}"><button type="button" id="gGen" class="btn ghost small">${t('newCodeBtn')}</button></span></label>
+    <p class="note">${t(g ? 'codeChangeNote' : 'codeNote')}</p>
+    <fieldset><legend>${t('whoCanAdd')}</legend><div class="toggles">
+      <label class="tog"><input type="radio" name="gOpen" value="1"${!g || g.open ? ' checked' : ''}><span>${t('everyoneCanAdd')}</span></label>
+      <label class="tog"><input type="radio" name="gOpen" value="0"${g && !g.open ? ' checked' : ''}><span>${t('onlyAdmins')}</span></label></div></fieldset>
+    ${g ? `<button type="button" id="gDel" class="link danger">${t('deleteGroup')}</button>` : ''}`,
+  async () => {
+    const name = $('#gName').value, code = $('#gCode').value, open = document.querySelector('input[name="gOpen"]:checked').value === '1';
+    if (!g) {
+      const id = await act('create_group', { p_name: name, p_code: code }, t('groupCreated'));
+      if (id && id !== true && !open) await act('save_group', { p_id: id, p_name: name, p_code: code, p_open: false });
+      return id !== false;
+    }
+    return (await act('save_group', { p_id: g.id, p_name: name, p_code: code, p_open: open }, t('saved'))) !== false;
+  }, g ? t('save') : t('create'));
+  $('#gGen').addEventListener('click', () => { $('#gCode').value = newCode(); });
+  $('#gDel')?.addEventListener('click', e => confirmTwice(e.currentTarget, t('deleteGroupSure'), async () => {
+    $('#dlg').close(); await act('delete_group', { p_id: g.id }, t('groupDeleted'));
+  }));
+}
+function inviteDialog(g) {
+  const link = inviteLink(g);
+  openDialog(t('inviteTo', { name: g.name }), `
+    <p>${t('inviteNote', { name: esc(g.name) })}</p>
+    <label>${t('inviteLink')} <input id="iLink" readonly value="${esc(link)}"></label>
+    <div class="row">${navigator.share ? `<button type="button" id="iShare" class="btn">${t('share')}</button>` : ''}<button type="button" id="iCopy" class="btn ghost">${t('copyLink')}</button></div>
+    <p class="note">${t('orCode')} <b class="code">${esc(g.code)}</b></p>
+    <p class="note">${t('inviteWarn')}</p>`, () => true, t('done'));
+  $('#dlgCancel').hidden = true;
+  $('#dlg').addEventListener('close', () => { $('#dlgCancel').hidden = false; }, { once: true });
+  $('#iCopy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(link); } catch { $('#iLink').select(); document.execCommand('copy'); }
+    toast(t('linkCopied'));
+  });
+  $('#iShare')?.addEventListener('click', () => navigator.share({ title: t('inviteTo', { name: g.name }), text: t('shareText', { name: g.name }), url: link }).catch(() => {}));
+}
+function addToGroupDialog(g) {
+  const others = S.people.filter(p => !g.members.some(m => m.id === p.id));
+  openDialog(t('addPersonTo', { name: g.name }), `
+    ${others.length ? `<label>${t('someoneIKnow')} <select id="aWho">${opts([['', '–'], ...others.map(p => [p.id, p.name])], '')}</select></label><p class="note">${t('orNew')}</p>` : ''}
+    <label>${t('newPersonName')} <input id="aName" maxlength="40" placeholder="${t('newPersonPh')}"></label>
+    <p class="note">${t('addPersonNote')}</p>`,
+  async () => {
+    const who = $('#aWho')?.value, name = $('#aName').value.trim();
+    if (who) return (await act('group_add', { p_group: g.id, p_person: who }, t('added'))) !== false;
+    if (!name) { toast(t('pickOrName')); return false; }
+    return (await act('add_member', { p_name: name, p_group: g.id }, t('added'))) !== false;
+  }, t('add'));
+}
+function joinGroupDialog(code = '') {
+  openDialog(t('joinGroup'), `<p class="note">${t('joinGroupNote')}</p>
+    <label>${t('groupCode')} <input id="jCode" required autocomplete="off" value="${esc(code)}"></label>`,
+  async () => {
+    try {
+      const r = await api.joinGroup($('#jCode').value.trim());
+      await reload(); toast(t('joinedGroup', { name: groupName(r) })); return true;
+    } catch (e) { fail(e); return false; }
+  }, t('join'));
+}
+// invitation links: #join=CODE (never sent to the server, cleared at once)
+addEventListener('hashchange', () => { if (!$('#main').hidden && /^#join=/.test(location.hash)) { const c = takeInvite(); if (c) joinGroupDialog(c); } else if (/^#join=/.test(location.hash)) start(); });
+function takeInvite() {
+  const m = location.hash.match(/^#join=(.+)$/);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  try { return decodeURIComponent(m[1]).trim(); } catch { return null; }
+}
+
+/* ---------------- bugs and ideas ---------------- */
+// "Chrome on Android": enough to reproduce a bug, nothing that identifies the phone
+function deviceLabel() {
+  const u = navigator.userAgent;
+  const os = /iPhone|iPad|iPod/.test(u) ? 'iOS' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'other';
+  const br = /Edg\//.test(u) ? 'Edge' : /OPR\//.test(u) ? 'Opera' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /SamsungBrowser/.test(u) ? 'Samsung' : /CriOS|Chrome/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'other';
+  return `${br} on ${os}, ${innerWidth}×${innerHeight}${installed() ? ', installed app' : ''}`;
+}
+const pageLabel = () => S.view === S.me ? 'my list' : ({ pool: 'open ideas', shopping: 'my shopping', history: 'history', family: 'groups page' })[S.view] || 'someone else\'s list';
+function feedbackDialog() {
+  const from = pageLabel();
+  openDialog(t('fbTitle'), `
+    <fieldset><legend>${t('fbKind')}</legend><div class="toggles">
+      <label class="tog"><input type="radio" name="fbKind" value="bug" checked><span>🐞 ${t('fbBug')}</span></label>
+      <label class="tog"><input type="radio" name="fbKind" value="idea"><span>💡 ${t('fbIdea')}</span></label></div></fieldset>
+    <label><span id="fbLabel">${t('fbBugLabel')}</span> <textarea id="fbBody" rows="6" maxlength="2000" required minlength="3"></textarea></label>
+    <label class="check"><input type="checkbox" id="fbDevice" checked> ${t('fbDevice', { d: esc(deviceLabel()) })}</label>
+    <p class="note">${t('fbNote')}</p>`,
+  async () => {
+    const kind = document.querySelector('input[name="fbKind"]:checked').value;
+    return (await act('send_feedback', { p_kind: kind, p_body: $('#fbBody').value, p_page: from, p_device: $('#fbDevice').checked ? deviceLabel() : null }, t('fbThanks'))) !== false;
+  }, t('send'));
+  document.querySelectorAll('input[name="fbKind"]').forEach(x => x.addEventListener('change', () => {
+    const bug = x.value === 'bug' && x.checked || (x.value === 'idea' && !x.checked);
+    $('#fbLabel').textContent = t(bug ? 'fbBugLabel' : 'fbIdeaLabel');
+  }));
+}
+// shown on the groups page: your own requests, or all of them for the admins of the first group
+async function loadFeedback() {
+  const box = $('#fbBox'); if (!box) return;
+  let r; try { r = await api.call('feedback_list', {}); } catch (e) { console.warn(e); return; }
+  if (!box.isConnected || !r?.items?.length) { box.hidden = true; return; }
+  const st = s => t('fbSt_' + s);
+  box.hidden = false;
+  box.innerHTML = `<h3>${t(r.admin ? 'fbAllTitle' : 'fbMineTitle')}</h3>${r.admin ? `<p class="note">${t('fbAdminNote')}</p>` : ''}
+    <ul class="rows fb">${r.items.map(f => `<li data-id="${esc(f.id)}"><div>
+      <b>${f.kind === 'bug' ? '🐞' : '💡'} ${esc(f.body)}</b><br>
+      <small>${esc(fmtDate(f.created_at.slice(0, 10)))}${f.author ? ' · ' + esc(f.author) : ''}${f.page ? ' · ' + esc(f.page) : ''}${f.device ? ' · ' + esc(f.device) : ''}</small>
+      ${r.admin ? `<div class="inline"><select class="fbSt" aria-label="${t('fbStatus')}">${opts(['new', 'planned', 'done', 'no'].map(s => [s, st(s)]), f.status)}</select>
+        <input class="fbReply" maxlength="1000" value="${esc(f.reply || '')}" placeholder="${t('fbReplyPh')}" aria-label="${t('fbReplyPh')}">
+        <button type="button" class="btn ghost small" data-act="fbSave">${t('save')}</button></div>`
+        : `<p class="note"><span class="tag line">${st(f.status)}</span>${f.reply ? ' ' + esc(f.reply) : ''}</p>`}
+    </div></li>`).join('')}</ul>`;
+}
+
 /* ---------------- dialogs ---------------- */
 const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value === '1';
 function itemDialog(item, preset = {}) {
@@ -895,7 +1050,8 @@ function itemDialog(item, preset = {}) {
     <fieldset class="visField"><legend>${t('visibility')}</legend><div class="toggles">
       <label class="tog"><input type="radio" name="fvis" value="0"><span>🔒 ${t('visPrivate')}</span></label>
       <label class="tog"><input type="radio" name="fvis" value="1"><span>👁 ${t('visVisible')}</span></label>
-    </div><p id="fHint" class="note" aria-live="polite"></p></fieldset>
+    </div><p id="fHint" class="note" aria-live="polite"></p>
+    ${S.groups.length > 1 ? `<p class="gLabel">${t('whichGroups')}</p><div class="toggles">${S.groups.map(g => `<label class="tog"><input type="checkbox" name="fgrp" value="${esc(g.id)}"${!it.groups || it.groups.includes(g.id) ? ' checked' : ''}><span>👥 ${esc(g.name)}</span></label>`).join('')}</div>` : ''}</fieldset>
     <label>${t('whatIsIt')} <input id="fTitle" maxlength="120" required value="${esc(it.title)}" placeholder="${t('titlePh')}"></label>
     <p id="fDup" class="warn" hidden></p>
     <label>${t('link')}<span class="inline"><input id="fUrl" type="url" inputmode="url" value="${esc(it.url || '')}" placeholder="https://..."><button type="button" id="fFill" class="btn ghost small">${t('fillFromLink')}</button></span></label>
@@ -928,8 +1084,9 @@ function itemDialog(item, preset = {}) {
       p_id: item?.id || null, p_recipient: recipient, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
       p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_priority: +$('#fPrio').value,
       p_tags: tags, p_shop: shopSel === '__other' ? $('#fShopName').value : shopSel || null, p_city: $('#fCity').value,
-      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis()
+      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis(), ...groupsArg()
     };
+    if (args.p_groups && !args.p_groups.length && S.groups.length > 1) { toast(t('pickAGroup')); return false; }
     return (await act('save_item', args, item ? t('saved') : t('added'))) !== false;
   });
 
@@ -1102,7 +1259,7 @@ function occasionDialog(o) {
 function memberDialog() {
   openDialog(t('addMember'), `<p class="note">${t('addMemberNote')}</p>
     <label>${t('name')} <input id="mName" maxlength="40" required></label>`,
-  async () => (await act('add_member', { p_name: $('#mName').value }, t('added'))) !== false, t('add'));
+  async () => (await act('add_member', { p_name: $('#mName').value, p_group: null }, t('added'))) !== false, t('add'));
 }
 
 /* ---------------- events ---------------- */
@@ -1169,6 +1326,17 @@ $('#view').addEventListener('click', e => {
     case 'editOcc': return occasionDialog(S.occasions.find(o => o.id === id));
     case 'delOcc': return confirmTwice(b, t('sure'), () => act('delete_occasion', { p_id: id }, t('removedToast')));
     case 'addMember': return memberDialog();
+    case 'showList': return act('group_show', { p_group: b.dataset.g, p_person: S.me, p_show: b.checked }, t(b.checked ? 'listShownToast' : 'listHiddenToast', { name: groupName(b.dataset.g) }));
+    case 'feedback': return feedbackDialog();
+    case 'fbSave': { const li = b.closest('li'); return act('feedback_status', { p_id: li.dataset.id, p_status: $('.fbSt', li).value, p_reply: $('.fbReply', li).value }, t('saved')); }
+    case 'newGroup': return groupDialog(null);
+    case 'editGroup': return groupDialog(G(b.dataset.g));
+    case 'invite': return inviteDialog(G(b.dataset.g));
+    case 'addToGroup': return addToGroupDialog(G(b.dataset.g));
+    case 'joinGroup': return joinGroupDialog();
+    case 'groupAdmin': return act('group_admin', { p_group: b.dataset.g, p_person: b.dataset.id, p_admin: !!b.dataset.v }, t('saved'));
+    case 'groupRemove': return confirmTwice(b, t(b.dataset.id === S.me ? 'leaveSure' : 'removeSure'), () =>
+      act('group_remove', { p_group: b.dataset.g, p_person: b.dataset.id }, t(b.dataset.id === S.me ? 'leftGroup' : 'removedPerson')));
     case 'addCity': {
       const c = $('#newCity').value.trim();
       if (c && !cities().some(x => fold(x) === fold(c))) { S.config.cities = [...cities(), c]; render(); }
@@ -1287,14 +1455,16 @@ async function start() {
   renderHeaderLite();
   try {
     const st = await api.state();
+    const invite = takeInvite();
     if (!st) {
       show('join');
-      const code = store.get('code') || (api.kind === 'demo' ? 'demo' : '');
+      const code = invite || store.get('code') || (api.kind === 'demo' ? 'demo' : '');
       $('#codeIn').value = code;
-      if (code && store.get('code')) await enterCode(code);
+      if (code && (invite || store.get('code'))) await enterCode(code);
       return;
     }
     applyState(st); show('main'); render();
+    if (invite) joinGroupDialog(invite);
   } catch (e) { show('join'); joinError(e); }
 }
 

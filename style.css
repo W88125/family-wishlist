@@ -275,3 +275,19 @@ button,a,select,label{-webkit-tap-highlight-color:transparent;touch-action:manip
 .steps{margin:0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:10px}
 .steps li{counter-increment:s;display:flex;gap:12px;align-items:flex-start;background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px 14px}
 .steps li::before{content:counter(s);flex:none;width:30px;height:30px;border-radius:50%;background:var(--band);color:#fff;font:700 16px/30px Fredoka,sans-serif;text-align:center}
+
+/* groups */
+.groups .group{border-top:2px dashed var(--line);padding-top:14px;margin-top:14px}
+.groups h4{margin:0;font-size:19px}
+.groups .showList{margin:8px 0 4px;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;text-align:left;font-weight:700}
+.groups .showList input{width:20px;margin:0}
+.groups .rows li{flex-wrap:wrap}
+.gLabel{margin:10px 0 6px;font-weight:700}
+.code{font-family:ui-monospace,monospace;font-size:17px;background:var(--soft);padding:2px 8px;border-radius:8px;user-select:all}
+.link.danger{color:var(--band);align-self:flex-start}
+
+/* bugs and ideas */
+.fb li{display:block}
+.fb .inline{margin-top:8px;flex-wrap:wrap}
+.fb .fbSt{width:auto;flex:0 0 auto}
+.fb .fbReply{flex:1 1 180px}

@@ -90,3 +90,7 @@ The site works on phones and can be added to the home screen, where it opens ful
 - **Computer (Chrome / Edge):** the install icon at the right of the address bar.
 
 The installed app always loads the latest version when online, and shows the last copy when offline. On iPhone the app keeps its own sign-in, so you type the family code, your name and PIN once more inside it.
+
+## Groups
+
+The family is the first group. Bugs and ideas can be sent from the Groups page; the admins of the first group read and answer them there. Anyone can create more groups (friends, colleagues), each with its own code and invite link (Groups tab → Invite). You only see the people you share a group with. Each person chooses, group by group, whether that group sees their list, and each idea can be limited to some groups. The creator of a group decides whether every member or only admins can add people.
