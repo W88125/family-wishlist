@@ -45,6 +45,15 @@ const P = id => S.people.find(p => p.id === id);
 const nameOf = id => P(id)?.name || t('someone');
 const raised = i => i.contributions.reduce((s, c) => s + +c.amount, 0);
 const myShare = i => i.contributions.find(c => c.person_id === S.me);
+// taking a gift together: whoever took it plus the people buying it with them
+const takers = i => i.claimed_by_id ? [i.claimed_by_id, ...(i.with_ids || [])] : [];
+const takesPart = i => takers(i).includes(S.me);
+const givers = i => i.given_by_ids?.length ? i.given_by_ids : i.given_by_id ? [i.given_by_id] : [];
+// "you, Mum and Dad"
+const namesList = ids => {
+  const n = ids.map(id => id === S.me ? t('you') : nameOf(id));
+  return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' ' + t('and') + ' ' + n[n.length - 1];
+};
 const canManage = id => id === S.me || (P(id) && !P(id).linked);
 const platforms = () => S.config.platforms || [];
 const cities = () => S.config.cities || [];
@@ -252,7 +261,7 @@ function renderHeader() {
 
 function renderTabs() {
   const others = S.people.filter(p => p.id !== S.me);
-  const toBuy = S.items.filter(i => !i.given_at && !i.archived && (i.claimed_by_id === S.me || myShare(i)) && !i.purchased).length
+  const toBuy = S.items.filter(i => !i.given_at && !i.archived && (takesPart(i) || myShare(i)) && !i.purchased).length
     + S.series.filter(s => !s.archived).reduce((n, s) => n + myVols(s).filter(g => !g.purchased).length, 0);
   const pool = S.items.filter(i => !i.recipient_id && !i.given_at).length;
   const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', groupsLabel()]];
@@ -309,11 +318,14 @@ function card(i, extra = '') {
     const share = myShare(i);
     const doneBtns = i.archived ? '' : `<label class="check"><input type="checkbox" data-act="bought" data-id="${id}"${i.purchased ? ' checked' : ''}> ${t('bought')}</label>
       <button type="button" class="btn ghost small" data-act="given" data-id="${id}">${t('markGiven')}</button>`;
-    if (i.claimed_by_id === S.me) {
-      status = `<span class="status mine">${i.archived ? t('youHadClaimed') : t('youGet')}</span>`;
-      btns = doneBtns + `<button type="button" class="link" data-act="unclaim" data-id="${id}">${i.archived ? t('dismiss') : t('unclaim')}</button>`;
+    if (takesPart(i)) {
+      const others = takers(i).filter(x => x !== S.me);
+      status = `<span class="status mine">${i.archived ? t('youHadClaimed') : t('youGet')}${others.length ? ' ' + esc(t('withNames', { names: namesList(others) })) : ''}</span>`;
+      btns = doneBtns + (i.archived ? '' : `<button type="button" class="link" data-act="claimWith" data-id="${id}">${t(others.length ? 'changeWith' : 'buyTogether')}</button>`)
+        + `<button type="button" class="link" data-act="unclaim" data-id="${id}">${i.archived ? t('dismiss') : others.length ? t('leaveGift') : t('unclaim')}</button>`;
     } else if (i.claimed_by_id) {
-      status = `<span class="status">${t('xGets', { name: esc(nameOf(i.claimed_by_id)) })}${i.purchased ? ' · ' + t('boughtLower') : ''}</span>`;
+      const tk = takers(i);
+      status = `<span class="status">${esc(tk.length > 1 ? t('xGetPlural', { names: namesList(tk) }) : t('xGets', { name: nameOf(tk[0]) }))}${i.purchased ? ' · ' + t('boughtLower') : ''}</span>`;
     } else if (i.contributions.length) {
       if (share) {
         status = `<span class="status mine">${t('youChipped', { a: money(share.amount) })}</span>`;
@@ -555,7 +567,7 @@ function viewPool() {
 
 /* ---------------- shopping ---------------- */
 function viewShopping() {
-  const rows = S.items.filter(i => !i.given_at && (i.claimed_by_id === S.me || myShare(i)));
+  const rows = S.items.filter(i => !i.given_at && (takesPart(i) || myShare(i)));
   const live = rows.filter(i => !i.archived);
   const cost = i => (myShare(i) ? +myShare(i).amount : +(i.price || 0));
   let total = live.reduce((s, i) => s + cost(i), 0);
@@ -838,9 +850,9 @@ function viewHistory() {
   <div class="tools"><select id="histPerson" aria-label="${t('forWhom')}">${opts([['', t('everyone')], ...S.people.map(p => [p.id, p.name])], S.histPerson)}</select></div>
   ${years.map(y => `<h3 class="year">${y}</h3><ul class="hist">${rows.filter(i => parseD(i.given_at).getFullYear() === y).map(i => `
     <li><span class="what">${esc(i.title)}</span>
-      <span class="who">${t('fromTo', { from: esc(i.given_by_id === S.me ? t('you') : nameOf(i.given_by_id)), to: esc(i.recipient_id === S.me ? t('youLower') : nameOf(i.recipient_id)) })}</span>
+      <span class="who">${t('fromTo', { from: esc(namesList(givers(i)) || '?'), to: esc(i.recipient_id === S.me ? t('youLower') : nameOf(i.recipient_id)) })}</span>
       <span class="when">${esc(fmtDate(i.given_at))}</span>
-      ${i.added_by_id === S.me || i.given_by_id === S.me ? `<button type="button" class="link" data-act="del" data-id="${esc(i.id)}">${t('remove')}</button>` : ''}</li>`).join('')}</ul>`).join('')
+      ${i.added_by_id === S.me || givers(i).includes(S.me) ? `<span><button type="button" class="link" data-act="setGivers" data-id="${esc(i.id)}">${t('editGivers')}</button><button type="button" class="link" data-act="del" data-id="${esc(i.id)}">${t('remove')}</button></span>` : ''}</li>`).join('')}</ul>`).join('')
     || `<div class="empty">${mascot(season())}<h3>${t('historyEmpty')}</h3><p>${t('historyEmptyHint')}</p></div>`}`;
 }
 
@@ -1234,16 +1246,32 @@ function chipDialog(i) {
   async () => (await act('contribute', { p_id: i.id, p_amount: num($('#cAmount').value) }, t('chipped'))) !== false, t('chipIn'));
 }
 
+const giverToggles = (name, sel, keep, except = []) => `<div class="toggles">${S.people.filter(p => !except.includes(p.id) && keep(p)).map(p =>
+  `<label class="tog"><input type="checkbox" name="${name}" value="${esc(p.id)}"${sel.includes(p.id) ? ' checked' : ''}><span>${esc(p.id === S.me ? t('you') : p.name)}</span></label>`).join('')}</div>`;
+// people buying a gift together: anyone else who can see that person's list
+const seesListOf = (pid, rid) => S.groups.some(g => g.members.some(m => m.id === pid) && g.members.some(m => m.id === rid && m.show_list));
+function claimWithDialog(i) {
+  openDialog(t('buyTogetherTitle', { title: i.title }), `<p class="note">${t('buyTogetherNote', { name: esc(nameOf(i.recipient_id)) })}</p>
+    ${giverToggles('cWith', i.with_ids || [], p => seesListOf(p.id, i.recipient_id), [i.claimed_by_id, i.recipient_id])}`,
+  async () => (await act('claim_with', { p_id: i.id, p_with: checked('cWith') }, t('saved'))) !== false);
+}
+function giversDialog(i) {
+  openDialog(t('editGivers'), `<p class="note">${t('giversNote', { title: esc(i.title) })}</p>${giverToggles('gGiver', givers(i), () => true, [i.recipient_id])}`,
+  async () => {
+    const g = checked('gGiver'); if (!g.length) { toast(t('pickAGiver')); return false; }
+    return (await act('set_givers', { p_id: i.id, p_givers: g }, t('saved'))) !== false;
+  });
+}
 function historyDialog() {
   openDialog(t('addPast'), `
     <label>${t('forWhom')} <select id="hFor" required>${peopleOpts(S.histPerson || '')}</select></label>
     <label>${t('whatWasIt')} <input id="hTitle" maxlength="120" required></label>
     <div class="two">
       <label>${t('when')} <input id="hDate" type="date" required value="${isoD(new Date())}"></label>
-      <label>${t('fromWhom')} <select id="hFrom">${peopleOpts(S.me)}</select></label>
     </div>
+    <fieldset><legend>${t('fromWhom')}</legend>${giverToggles('hGiver', [S.me], $q => true)}</fieldset>
     <label>${t('notes')} <input id="hNotes" maxlength="500"></label>`,
-  async () => (await act('add_history', { p_recipient: $('#hFor').value, p_title: $('#hTitle').value, p_given_at: $('#hDate').value, p_giver: $('#hFrom').value, p_notes: $('#hNotes').value }, t('added'))) !== false);
+  async () => { if (!checked('hGiver').length) { toast(t('pickAGiver')); return false; } return (await act('add_history', { p_recipient: $('#hFor').value, p_title: $('#hTitle').value, p_given_at: $('#hDate').value, p_giver: null, p_givers: checked('hGiver'), p_notes: $('#hNotes').value }, t('added'))) !== false; });
 }
 
 function occasionDialog(o) {
@@ -1287,6 +1315,8 @@ $('#view').addEventListener('click', e => {
     case 'volGiven': return confirmTwice(b, t('sureGiven'), () => act('volume_given', { p_id: id, p_volume: vol, p_date: isoD(new Date()) }, t('givenToast')));
     case 'del': return confirmTwice(b, t('sure'), () => act('delete_item', { p_id: id }, t('removedToast')));
     case 'claim': return act('claim', { p_id: id, p_claim: true }, t('claimed'));
+    case 'claimWith': return claimWithDialog(S.items.find(x => x.id === id));
+    case 'setGivers': return giversDialog(S.items.find(x => x.id === id));
     case 'vis': {
       if (!it) return;
       const go = () => act('set_visible', { p_id: id, p_visible: !it.visible }, visHint(it.recipient_id, !it.visible));
