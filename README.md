@@ -80,3 +80,13 @@ Free Supabase projects pause after a week without visits. If the site can't reac
 - `js/app.js`: screens and actions. `js/backend.js`: Supabase plus the demo. `js/i18n.js`: English and French text. `js/themes.js`: seasons and illustrations. `js/ideas.js`: interests and the idea bank. `js/platforms.js`: shops and search links.
 - `supabase/schema.sql`: tables and the functions that apply the surprise rules.
 - `supabase/functions/`: link reading and AI ideas.
+
+## Install it as an app
+
+The site works on phones and can be added to the home screen, where it opens full screen with its own icon:
+
+- **iPhone / iPad (Safari):** Share button → *Add to Home Screen*.
+- **Android (Chrome):** menu ⋮ → *Install app* (or *Add to Home screen*).
+- **Computer (Chrome / Edge):** the install icon at the right of the address bar.
+
+The installed app always loads the latest version when online, and shows the last copy when offline. On iPhone the app keeps its own sign-in, so you type the family code, your name and PIN once more inside it.

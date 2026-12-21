@@ -204,6 +204,10 @@ function renderTabs() {
   const tabs = [[S.me, t('myList')], ...others.map(p => [p.id, p.name]), ['pool', t('openIdeas'), pool], ['shopping', t('myShopping'), toBuy], ['history', t('history')], ['family', t('family')]];
   $('#tabs').innerHTML = tabs.map(([id, label, c]) =>
     `<button type="button" data-view="${esc(id)}" aria-current="${id === S.view}">${esc(label)}${c ? `<span class="count">${c}</span>` : ''}</button>`).join('');
+  // on a phone the tabs scroll sideways: keep the open one in sight
+  const cur = $('#tabs [aria-current=true]'), bar = $('#tabs');
+  if (cur && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = cur.offsetLeft - (bar.clientWidth - cur.offsetWidth) / 2;
+  bar.classList.toggle('more', bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 4);
 }
 
 function render() {
@@ -1147,6 +1151,8 @@ $('#view').addEventListener('keydown', e => {
   if (e.target.id === 'newCity' && e.key === 'Enter') { e.preventDefault(); $('[data-act=addCity]').click(); }
 });
 
+$('#tabs').addEventListener('scroll', e => e.currentTarget.classList.toggle('more', e.currentTarget.scrollLeft + e.currentTarget.clientWidth < e.currentTarget.scrollWidth - 4), { passive: true });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
 $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-view]'); if (!b) return;
   S.view = b.dataset.view; S.recOffset = 0; render(); window.scrollTo({ top: 0 });
