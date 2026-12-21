@@ -231,7 +231,106 @@ const RAW = [
   ['Driving lessons voucher', 'Bon pour des leçons de conduite', 'experiences', 50, 200, 't', '']
 ];
 
+
+// ---- Les Raffineurs (lesraffineurs.com): real products, with their price and page (prices as of December 2026) ----
+// [english, french, tags, price, ages, seasons, page, size]
+const LR = 'https://www.lesraffineurs.com/';
+const SHOP_RAW = [
+  ['Indoor & outdoor flame diffuser', 'Diffuseur à flamme intérieur & extérieur', 'home wellness', 84.9, 'as', 'fw', 'idees-cadeau-decoration-et-cocooning/5134-diffuseur-dhuiles-essentielles.html'],
+  ['Suede velvet watch roll', 'Marmotte à montres en velours suédé', 'fashion travel', 39, 'as', '', 'montres-et-bijoux-homme/2131-marmotte-a-montres-en-velours-suede.html'],
+  ['Portable coffee machine', 'Machine à café portable', 'coffee travel outdoors', 129, 'as', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/4260-machine-a-cafe-portable.html'],
+  ['Initials medallion necklace', 'Collier médaillons initiales', 'fashion', 19.9, 'tas', '', 'montres-et-bijoux-femme/3549-collier-personnalise-medaillons-initiales.html'],
+  ['DIY bottle-cutting kit', 'Kit DIY découpe bouteille', 'diy crafts', 45, 'as', '', 'idees-cadeaux-diy-et-activites-creatives/4168-cadeau-diy-decoupe-bouteille.html'],
+  ['Leather indoor pétanque', "Pétanque d'intérieur en cuir", 'boardgames home', 35, 'tas', 'w', 'idees-cadeau-jeux-de-societe/2943-petanque-interieur-en-cuir.html'],
+  ['DIY whisky smoking kit', 'Kit de fumage à whisky DIY', 'wine', 74.9, 'a', 'fw', 'idees-cadeau-whisky-et-rhum/5136-kit-pour-fumage-a-whisky-diy.html'],
+  ['DIY scented candle kit', 'Kit DIY bougies parfumées', 'crafts home', 39.9, 'tas', 'fw', 'idees-cadeaux-diy-et-activites-creatives/5555-kit-diy-bougie-parfumee.html'],
+  ['Bioethanol table fireplace', 'Cheminée de table au bioéthanol', 'home', 119, 'as', 'fw', 'idees-cadeau-decoration-et-cocooning/2176-cheminee-de-table-bioethanol-portable.html'],
+  ['Wooden chess set', "Jeu d'échecs en bois", 'boardgames home', 175, 'tas', '', 'idees-cadeau-jeux-de-societe/6002-jeu-d-echec-en-bois.html'],
+  ['Storm glass barometer', 'Baromètre à cristaux', 'home science', 24.9, 'tas', '', 'idees-cadeau-decoration-et-cocooning/4187-barometre-a-cristaux-personnalisable.html'],
+  ['DIY homemade pastis kit', 'Kit DIY fabriquer son propre pastis', 'wine diy', 39, 'a', 'u', 'cocktails-et-spiritueux/3187-kit-diy-pastis-idee-cadeau-homme.html'],
+  ['Travel backgammon', 'Backgammon de voyage', 'boardgames travel', 39, 'tas', '', 'idees-cadeau-jeux-de-societe/5235-backgammon-de-voyage.html'],
+  ['Fabric rocking horse', 'Cheval à bascule en tissu', 'toys', 115.95, 'b', '', 'affiche-et-deco-chambre-enfant/5243-cheval-a-bascule-en-tissu.html'],
+  ['Nikka Japanese whisky box with glasses', 'Coffret whisky japonais Nikka & verres', 'wine', 58, 'a', 'w', 'idees-cadeau-whisky-et-rhum/6122-coffret-whisky-japonais-nikka-verres.html'],
+  ['Cord bracelet with silver ring', 'Bracelet cordon & anneau argenté', 'fashion', 55, 'ta', '', 'montres-et-bijoux-homme/6078-bracelet-cordon-anneau-argente.html'],
+  ['Smartphone telescope', 'Télescope pour smartphone', 'science photography outdoors', 189, 'tas', '', 'idees-cadeau-sports-loisirs-outdoor/4664-telescope-pour-smartphone.html'],
+  ['Nordic wool socks', 'Chaussettes nordiques', 'fashion', 16.9, 'tas', 'fw', 'mode-et-accessoires-homme/6084-chaussettes-nordiques.html', 'shoes'],
+  ['Salt and pepper mill', 'Moulin à sel et poivre', 'cooking home', 33, 'as', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/5588-moulin-a-sel-et-poivre.html'],
+  ['Hot sauce gift box', 'Coffret sauces piquantes', 'cooking', 22.9, 'tas', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/4252-coffret-sauces-piquantes-exclusif.html'],
+  ['Bluetooth speaker & radio alarm aTUNE 2', 'Enceinte Bluetooth & radio réveil aTUNE 2', 'music tech', 149.95, 'tas', '', 'idees-cadeau-musique/5924-enceinte-radio-portable-reveil-bluetooth.html'],
+  ['Topographic glasses (set of 2)', 'Coffret de 2 verres Topographic', 'wine home', 44.9, 'a', '', 'idees-cadeau-whisky-et-rhum/2708-coffret-de-2-verres-topographic.html'],
+  ['Underwater plants in a jar', 'Plantes immergées', 'gardening home', 31, 'tas', '', 'plantes/4271-plantes-immergees.html'],
+  ['French expressions poster', 'Affiche Expressions Françaises', 'home art', 29.9, 'tas', '', 'affiches-et-decoration-murale/2634-affiche-expressions-francaises.html'],
+  ['Tikino kids\' story projector', 'Vidéoprojecteur Tikino', 'toys reading', 169.9, 'k', '', 'eveil-jeux/5781-videoprojecteur-tikino.html'],
+  ['Wool & cashmere beanie', 'Bonnet laine et cachemire', 'fashion', 29.9, 'tas', 'fw', 'mode-et-accessoires-homme/3066-bonnet-laine-et-cachemire.html', 'hat'],
+  ['Two-angle knife sharpener', 'Aiguiseur de couteau deux angles', 'cooking', 169, 'as', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/4597-aiguiseur-de-couteau-deux-angles.html'],
+  ['Glitter socks trio', 'Coffret trio de chaussettes à paillettes', 'fashion', 39, 'tas', 'w', 'mode-et-accessoires-femme/6129-coffret-trio-de-chaussettes-a-paillettes.html', 'shoes'],
+  ['LIP Himalaya watch', 'Montre LIP Himalaya Classique', 'fashion', 196.99, 'as', '', 'montres-et-bijoux-homme/5783-montre-lip-himalaya-classique-noire-40mm.html'],
+  ['Smart self-watering ceramic pot', 'Pot en céramique intelligent', 'gardening tech home', 67, 'as', 'p', 'plantes/1088-pot-en-ceramique-intelligent.html'],
+  ['Beer tap for cans and bottles', 'Tireuse à bière pour canettes et bouteilles', 'wine tech', 149, 'a', 'u', 'vin-et-biere/4594-tireuse-a-biere-canettes-bouteilles-cadeau-apero.html'],
+  ['100 cycling routes in France (card box)', 'Coffret Recto Verso - 100 cartes vélo en France', 'cycling travel', 40, 'tas', 'p', 'idees-cadeau-sports-loisirs-outdoor/5229-coffret-recto-verso-100-cartes-velo-en-france.html'],
+  ['Japanese knives', 'Couteaux japonais', 'cooking', 70, 'as', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/2585-couteaux-japonais.html'],
+  ['Suede leather belt', 'Ceinture en cuir suédé', 'fashion', 55, 'tas', '', 'ceintures-homme-cuir/2762-ceinture-homme-cuir-suede-personnalisable.html', 'bottom'],
+  ['Morphée meditation box', 'Box de méditation Morphée', 'wellness yoga', 119.95, 'tas', '', 'idees-cadeau-decoration-et-cocooning/5222-box-de-meditation-morphee-mood.html'],
+  ['Rains weekender bag', 'Sac de voyage weekender Rains', 'travel fashion', 79.8, 'tas', '', 'sacs-a-dos-bagagerie-homme/2754-sac-de-voyage-weekender-rains.html'],
+  ['Homemade spritz liqueur kit', 'Kit de préparation pour liqueur de Spritz', 'wine diy', 24.9, 'a', 'u', 'cocktails-et-spiritueux/5985-kit-de-preparation-pour-liqueur-de-spritz.html'],
+  ['Kintsugi repair kit', 'Kit Kintsugi DIY', 'crafts art', 25.5, 'tas', '', 'idees-cadeaux-diy-et-activites-creatives/2240-kit-kintsugi-diy.html'],
+  ['Tennis ball pressuriser', 'Pressurisateur à balles de tennis', 'sport', 99.5, 'tas', '', 'idees-cadeau-sports-loisirs-outdoor/5186-pressurisateur-balles-de-tennis.html'],
+  ['Mini octopus kids\' T-shirt', 'T-shirt Mini Poulpe', 'fashion', 30, 'bk', '', 'vetements-et-equipements-enfant-0-6-ans/3972-t-shirt-mini-poulpe.html', 'kids'],
+  ['Piece & Love jigsaw puzzle', 'Puzzles Piece and Love', 'boardgames', 29.9, 'tas', 'w', 'idees-cadeau-jeux-de-societe/2600-puzzles-piece-and-love.html'],
+  ['Make-your-own hot sauce kit', 'Kit cuisine - Faire sa propre sauce piquante', 'cooking diy', 49.9, 'tas', '', 'idees-cadeaux-diy-et-activites-creatives/4134-kit-cuisine-faire-sa-propre-sauce-piquante.html'],
+  ['Merino herringbone scarf', 'Écharpe à chevrons en laine mérinos', 'fashion', 59.9, 'as', 'fw', 'mode-et-accessoires-homme/3037-echarpe-homme-merinos-chevrons.html'],
+  ['Bluetooth record player', 'Platine vinyle Bluetooth', 'music', 399, 'as', '', 'idees-cadeau-musique/2173-platine-vinyle-bluetooth.html'],
+  ['Gin & tonic infusions', 'Infusions pour gin tonic', 'wine', 34.9, 'a', 'u', 'cocktails-et-spiritueux/3998-infusions-pour-gin-tonic.html'],
+  ['Famous ski resorts poster', 'Affiche Les stations mythiques de ski', 'home sport travel', 29.9, 'tas', 'w', 'affiches-et-decoration-murale/4622-affiches-les-stations-mythiques-de-ski.html'],
+  ['Wine vacuum pump', 'Gard’Vin – Pompe à vide pour préserver le vin', 'wine', 61, 'a', '', 'vin-et-biere/5998-gardvin-pompe-a-vide-pour-preserver-le-vin.html'],
+  ['Tennis word-search poster', 'Affiche mots mêlés - Tennis', 'home sport', 29.9, 'tas', '', 'affiches-et-decoration-murale/5890-affiche-tennis-edition.html'],
+  ['The big book of rugby', 'Le grand livre du Rugby', 'sport reading', 45, 'tas', '', 'idees-cadeau-sports-loisirs-outdoor/4259-le-grand-livre-du-rugby.html'],
+  ['Japanese tabletop barbecue', 'Barbecue japonais', 'cooking outdoors', 139, 'as', 'u', 'aux-fourneaux-idees-cadeau-fan-cuisine/2582-barbecue-japonais.html'],
+  ['100 hikes in France (card box)', 'Coffret Recto Verso - 100 randonnées en France', 'outdoors travel', 40, 'tas', 'p', 'idees-cadeau-sports-loisirs-outdoor/4706-coffret-recto-verso-100-randonnees-en-france.html'],
+  ['80s & 90s 1000-piece puzzle', 'Puzzle 1000 pièces - Années 80 & 90', 'boardgames', 25, 'tas', 'w', 'idees-cadeau-jeux-de-societe/5253-puzzle-1000-pieces-annees-80-et-90.html'],
+  ['Velvet cap', 'Casquette velours', 'fashion', 39.9, 'ta', '', 'mode-et-accessoires-homme/5239-casquette-velours.html', 'hat'],
+  ['Seashell oyster platter', 'Plateau à huîtres en coquillages', 'cooking home', 69.9, 'as', 'w', 'aux-fourneaux-idees-cadeau-fan-cuisine/5565-plateau-a-huitres.html'],
+  ['3-in-1 wireless charger', 'Chargeur sans fil 3 en 1', 'tech', 69.95, 'tas', '', 'bureau-et-high-tech/4536-chargeur-sans-fil-3-en-1.html'],
+  ['Beer tasting glasses set', 'Coffret de verres de dégustation à bières', 'wine', 29.9, 'a', '', 'vin-et-biere/5824-coffret-de-verres-de-degustation-a-bieres.html'],
+  ['Collector vinyl records every month', 'Recevez chaque mois des vinyles collectors', 'music experiences', 102, 'as', '', 'idees-cadeau-experience-et-atelier-insolites/2403-recevez-des-vinyles-collectors.html'],
+  ['Vintage canvas apron', 'Tablier en toile vintage', 'cooking', 51, 'as', '', 'aux-fourneaux-idees-cadeau-fan-cuisine/1173-tablier-en-toile-vintage.html'],
+  ['2-in-1 decanting wine carafe', 'Carafe à vin à décanter 2-en-1', 'wine home', 179, 'a', 'w', 'vin-et-biere/6156-carafe-a-vin-a-decanter.html'],
+  ['Koriyama Japanese whisky', 'Whisky japonais Koriyama', 'wine', 37.9, 'a', 'w', 'idees-cadeau-whisky-et-rhum/4230-whisky-japonais-koriyama.html'],
+  ['Waxed canvas tool roll', 'Marmotte à outils à rouler en toile cirée', 'diy', 49, 'as', '', 'idees-cadeaux-diy-et-activites-creatives/6115-marmotte-a-outils-a-rouler-en-toile-ciree.html'],
+  ['Mixology workshop', 'Atelier de mixologie', 'wine experiences', 99, 'a', '', 'idees-cadeau-experience-et-atelier-insolites/3434-atelier-de-mixologie.html'],
+  ['Retro lava lamp', 'Lampe lave rétro', 'home', 40, 'tas', '', 'idees-cadeau-decoration-et-cocooning/6036-lampe-lave-retro.html'],
+  ['Poker set', 'Jeu de poker', 'boardgames', 85, 'ta', '', 'idees-cadeau-jeux-de-societe/6001-jeu-de-poker.html'],
+  ['Vinyl and book stand', 'Support pour vinyles & livres', 'music reading home', 65, 'tas', '', 'idees-cadeau-musique/6013-support-pour-vinyles-livres.html'],
+  ['Engraved leather coasters', 'Dessous de verres en cuir', 'home wine', 23, 'as', '', 'cocktails-et-spiritueux/2413-dessous-de-verre-en-cuir-grave.html'],
+  ['Exclusive paint by numbers', 'Peinture au numéro', 'art crafts', 21.9, 'tas', '', 'idees-cadeaux-diy-et-activites-creatives/5791-peintures-au-numero-exclusives.html'],
+  ['Timelens vintage digital camera', 'Appareil photo numérique vintage Timelens', 'photography tech', 79, 'tas', '', 'bureau-et-high-tech/6061-appareil-photo-numerique-vintage-timelens.html'],
+  ['Bluetooth light alarm clock', 'Réveil lumineux Bluetooth', 'wellness tech', 69.95, 'tas', 'fw', 'bureau-et-high-tech/5922-reveil-lumineux-bluetooth.html'],
+  ['Self-watering Paula pot', 'Pot autonome Paula', 'gardening home', 49.9, 'tas', 'p', 'plantes/5631-pot-autonome-paula.html'],
+  ['Jellycat disco ball keyring', 'Porte-clés boule disco Jellycat', 'fashion toys', 50, 'kta', '', 'mode-et-accessoires-femme/6096-porte-cles-boule-disco-jellycat.html'],
+  ['Polaroid Hi-Print photo printer', 'Imprimante photo Polaroid Hi-Print', 'photography tech', 129.99, 'tas', '', 'bureau-et-high-tech/4716-imprimante-polaroid-hiprint-2x3.html'],
+  ['Natural stone bracelet', 'Bracelet en pierres naturelles', 'fashion wellness', 45, 'tas', '', 'montres-et-bijoux-femme/6133-bracelet-en-pierres-naturelles.html'],
+  ['Rains touchscreen gloves', 'Gants tactiles Rains', 'fashion tech', 42, 'tas', 'fw', 'mode-et-accessoires-homme/2484-gants-tactiles-rains.html', 'hat'],
+  ['Anatole micro umbrella', 'Micro-parapluie Anatole', 'fashion travel', 38, 'tas', 'fp', 'mode-et-accessoires-homme/1419-micro-parapluie-anatole.html'],
+  ['Colourful silk scarf', 'Foulard Formes colorées', 'fashion', 29.9, 'tas', '', 'mode-et-accessoires-femme/4291-foulard-duo-formes-colorees-ocre.html'],
+  ['DIY red heart mosaic kit', 'Kit DIY mosaïque Cœur rouge', 'crafts art', 19.9, 'kta', '', 'idees-cadeaux-diy-et-activites-creatives/5569-kit-diy-mosaique-coeur-rouge.html'],
+  ['Embroidered photo album', 'Album photo brodé', 'photography home', 85, 'tas', 'w', 'idees-cadeau-decoration-et-cocooning/5836-album-photo-brode.html'],
+  ['Jellycat hot chocolate plush', 'Peluche chocolat chaud Jellycat', 'toys', 40, 'bkt', 'w', 'peluches-doudous/6101-peluche-chocolat-chaud-jellycat.html'],
+  ['Leather bookmark', 'Marque-page en cuir', 'reading', 19.49, 'tas', '', 'idees-cadeau-decoration-et-cocooning/2412-marque-page-original-cuir.html'],
+  ['Canvas and leather wash bag', 'Trousse de toilette en toile et cuir', 'travel fashion', 33.49, 'tas', '', 'du-style/4505-trousse-de-toilette-homme.html'],
+  ['Folding leather card holder', 'Porte-cartes pliable en cuir', 'fashion', 65, 'tas', '', 'petite-maroquinerie-homme/2636-porte-cartes-pliable-en-cuir.html'],
+  ['Travel chess and draughts', 'Jeu d’échecs et de dames de voyage', 'boardgames travel', 34.9, 'kta', '', 'idees-cadeau-jeux-de-societe/5236-jeu-dechecs-et-de-dames-de-voyage.html'],
+  ['Wool & cashmere socks (pair of 2)', 'Duo de chaussettes en laine et cachemire', 'fashion', 35, 'as', 'fw', 'mode-et-accessoires-femme/3097-duo-de-chaussettes-pour-femme-en-laine-et-cachemire.html', 'shoes'],
+  ['Corduroy wash bag', 'Trousse de toilette en velours côtelé', 'travel beauty', 45, 'tas', '', 'mode-et-accessoires-femme/4462-trousse-de-toilette-en-velours-cotele.html'],
+  ['"Le Padre" embroidered T-shirt for dads', 'T-shirt Le Padre brodé', 'fashion', 30.9, 'a', '', 'mode-et-accessoires-homme/5330-t-shirt-le-padre-broderie.html', 'top'],
+  ['"La Madre" embroidered T-shirt for mums', 'T-shirt La Madre brodé', 'fashion', 35, 'a', '', 'mode-et-accessoires-femme/5332-t-shirt-la-madre-ecusson-bordeaux.html', 'top']
+];
+const SHOP_IDEAS = SHOP_RAW.map(([en, fr, tags, price, ages, seasons, page, size], i) => ({
+  id: 'lr' + i, en, fr, tags: tags.split(' '), min: price, max: price, ages, seasons, size: size || null, url: LR + page, shop: 'Les Raffineurs'
+}));
+
 // size: which of their sizes matters for it (top, shoes, kids, hat, ring)
-export const IDEAS = RAW.map(([en, fr, tags, min, max, ages, seasons, size], i) => ({
+const BANK = RAW.map(([en, fr, tags, min, max, ages, seasons, size], i) => ({
   id: 'idea' + i, en, fr, tags: tags.split(' '), min, max, ages, seasons, size: size || null
 }));
+// ideas from shops carry a fixed price, a link to the product and the shop name
+export const IDEAS = [...BANK, ...SHOP_IDEAS];

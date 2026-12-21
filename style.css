@@ -391,3 +391,6 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .card.idea .why{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
 .card.idea .why li::before{content:"✓ ";color:var(--link);font-weight:800}
 .card.idea .tips{margin:6px 0 0;font-size:13px;opacity:.85}
+
+.card.idea .shopLink{margin:8px 0 0;font-weight:700}
+.card.idea .shopTag{opacity:.8}

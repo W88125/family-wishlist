@@ -565,11 +565,11 @@ function renderRecs() {
       <div class="body">
         ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
         <h3>${esc(title)}</h3>
-        <div class="meta"><span class="price">${esc(money(x.min))} – ${esc(money(x.max))}</span>${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
+        <div class="meta"><span class="price">${x.min === x.max ? esc(money(x.min)) : `${esc(money(x.min))} – ${esc(money(x.max))}`}</span>${x.shop ? `<span class="tag line shopTag">${esc(x.shop)}</span>` : ''}${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
         ${reasons.length ? `<ul class="why">${reasons.map(r => `<li>${why(r)}</li>`).join('')}</ul>` : ''}
         ${tips.length ? `<p class="tips">${tips.join(' · ')}</p>` : ''}
-        <details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>
-        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
+        ${x.url ? `<p class="shopLink"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">🛍️ ${t('seeAtShop', { shop: esc(x.shop) })}</a></p>` : `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>`}
+        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-url="${esc(x.url || '')}" data-shop="${esc(x.shop || '')}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
           <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
           <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>
       </div></article>`;
@@ -1130,7 +1130,7 @@ async function loadFeedback() {
 /* ---------------- dialogs ---------------- */
 const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value || 'me';
 function itemDialog(item, preset = {}) {
-  const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: '', city: '', occasion_id: '' };
+  const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: preset.url || '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: preset.shop || '', city: '', occasion_id: '' };
   const enabled = platforms();
   const isOther = it.shop && !platform(it.shop);
   const occVal = (it.tags || []).includes('birthday') ? '__bday' : it.occasion_id || '';
@@ -1451,7 +1451,7 @@ $('#view').addEventListener('click', e => {
     case 'unownIdea': return setIdeaOwned(S.view, b.dataset.idea, false);
     case 'moreRecs': S.recOffset += 6; return renderRecs();
     case 'ai': return askAi(id);
-    case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
+    case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), url: b.dataset.url || '', shop: b.dataset.shop || '', tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
     case 'addHistory': return historyDialog();
     case 'addOcc': return occasionDialog();
     case 'editOcc': return occasionDialog(S.occasions.find(o => o.id === id));
