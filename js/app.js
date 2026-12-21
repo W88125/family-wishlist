@@ -287,10 +287,15 @@ function render() {
 }
 
 /* ---------------- gift card ---------------- */
-// what private / visible means depends on whose list the idea is on (viewer = who added it)
-const visHint = (rid, visible) => !rid ? t(visible ? 'hintPool' : 'hintPrivate')
-  : rid === S.me ? t(visible ? 'hintMine' : 'hintPrivate')
-  : t(visible ? 'hintShown' : 'hintSecret', { name: nameOf(rid) });
+// who sees an idea: 'me' (only its author), 'givers' (everyone but the person it is for), 'all'
+// 'givers' only exists for an idea about someone else (viewer = who added it)
+const isForOther = rid => !!rid && rid !== S.me;
+const visOf = i => i.visible ? 'all' : i.only_me || !(i.recipient_id && i.recipient_id !== i.added_by_id) ? 'me' : 'givers';
+const VIS_ICON = { me: '🔒', givers: '🎁', all: '👁' };
+const visLabel = (rid, v) => v === 'all' ? t('visVisible') : v === 'givers' ? t('visGivers') : t(isForOther(rid) ? 'visMe' : 'visPrivate');
+const visHint = (rid, v) => !rid ? t(v === 'all' ? 'hintPool' : 'hintPrivate')
+  : rid === S.me ? t(v === 'all' ? 'hintMine' : 'hintPrivate')
+  : v === 'me' ? t('hintOnlyMe', { name: nameOf(rid) }) : t(v === 'all' ? 'hintShown' : 'hintSecret', { name: nameOf(rid) });
 function card(i, extra = '') {
   const id = esc(i.id), forMe = i.recipient_id === S.me, own = i.added_by_id === S.me;
   const title = i.url && /^https?:\/\//i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title);
@@ -344,7 +349,8 @@ function card(i, extra = '') {
     }
   }
   const forOther = i.recipient_id && i.recipient_id !== i.added_by_id;
-  const vis = own && !i.archived && !i.given_at ? `<button type="button" class="vis${i.visible ? ' on' : ''}" data-act="vis" data-id="${id}" aria-label="${t(i.visible ? 'visVisible' : 'visPrivate')}. ${esc(visHint(i.recipient_id, i.visible))}" title="${esc(visHint(i.recipient_id, i.visible))}">${i.visible ? '👁' : '🔒'} ${t(i.visible ? 'visVisible' : 'visPrivate')}</button>`
+  const vo = visOf(i);
+  const vis = own && !i.archived && !i.given_at ? `<button type="button" class="vis v-${vo}${i.visible ? ' on' : ''}" data-act="vis" data-id="${id}" aria-label="${esc(visLabel(i.recipient_id, vo))}. ${esc(visHint(i.recipient_id, vo))}" title="${esc(visHint(i.recipient_id, vo))}">${VIS_ICON[vo]} ${esc(visLabel(i.recipient_id, vo))}</button>`
     : forOther && i.visible && !forMe && !i.given_at ? `<span class="tag line">👁 ${t('visTo', { name: esc(nameOf(i.recipient_id)) })}</span>` : '';
   if (own && !i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="edit" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="del" data-id="${id}">${t('remove')}</button>`;
 
@@ -384,17 +390,18 @@ function renderSelBar() {
   bar.className = 'selBar on';
   bar.innerHTML = `<b role="status">${t('nSelected', { n })}</b>
     <button type="button" class="link" data-act="selAll">${t(full ? 'selectNone' : 'selectAll')}</button>
-    <button type="button" class="btn ghost small" data-act="selVis" data-v="0"${n ? '' : ' disabled'}>🔒 ${t('makePrivate')}</button>
-    <button type="button" class="btn ghost small" data-act="selVis" data-v="1"${n ? '' : ' disabled'}>👁 ${t('makeVisible')}</button>
+    <button type="button" class="btn ghost small" data-act="selVis" data-v="me"${n ? '' : ' disabled'}>🔒 ${t(isForOther(S.view) && P(S.view) ? 'makeOnlyMe' : 'makePrivate')}</button>
+    ${isForOther(S.view) && P(S.view) ? `<button type="button" class="btn ghost small" data-act="selVis" data-v="givers"${n ? '' : ' disabled'}>🎁 ${t('makeGivers')}</button>` : ''}
+    <button type="button" class="btn ghost small" data-act="selVis" data-v="all"${n ? '' : ' disabled'}>👁 ${t('makeVisible')}</button>
     <button type="button" class="link" data-act="selOff">${t('cancel')}</button>
     ${shown.some(i => i.purchased) ? `<small class="note">${t('selBoughtNote')}</small>` : ''}`;
 }
 async function setVisibleMany(list, v) {
-  const res = await Promise.allSettled(list.map(i => api.call('set_visible', { p_id: i.id, p_visible: v })));
+  const res = await Promise.allSettled(list.map(i => api.call('set_vis', { p_id: i.id, p_vis: v })));
   const bad = res.find(r => r.status === 'rejected');
   S.sel = null;
   try { await reload(); } catch (e) { return fail(e); }
-  if (bad) fail(bad.reason); else toast(t(v ? 'nowVisible' : 'nowPrivate', { n: list.length }));
+  if (bad) fail(bad.reason); else toast(t(v === 'all' ? 'nowVisible' : v === 'givers' ? 'nowGivers' : 'nowPrivate', { n: list.length }));
 }
 
 /* ---------------- person view ---------------- */
@@ -1049,7 +1056,7 @@ async function loadFeedback() {
 }
 
 /* ---------------- dialogs ---------------- */
-const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value === '1';
+const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value || 'me';
 function itemDialog(item, preset = {}) {
   const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: '', city: '', occasion_id: '' };
   const enabled = platforms();
@@ -1060,8 +1067,9 @@ function itemDialog(item, preset = {}) {
   openDialog(item ? t('editIdea') : t('addIdea'), `
     <label>${t('forWhom')} <select id="fFor">${peopleOpts(it.recipient_id || '', [['', t('openIdeaAnyone')]])}</select></label>
     <fieldset class="visField"><legend>${t('visibility')}</legend><div class="toggles">
-      <label class="tog"><input type="radio" name="fvis" value="0"><span>🔒 ${t('visPrivate')}</span></label>
-      <label class="tog"><input type="radio" name="fvis" value="1"><span>👁 ${t('visVisible')}</span></label>
+      <label class="tog"><input type="radio" name="fvis" value="me"><span>🔒 <span id="fvisMe">${t('visPrivate')}</span></span></label>
+      <label class="tog" id="fvisGivers"><input type="radio" name="fvis" value="givers"><span>🎁 ${t('visGivers')}</span></label>
+      <label class="tog"><input type="radio" name="fvis" value="all"><span>👁 ${t('visVisible')}</span></label>
     </div><p id="fHint" class="note" aria-live="polite"></p>
     ${S.groups.length > 1 ? `<p class="gLabel">${t('whichGroups')}</p><div class="toggles">${S.groups.map(g => `<label class="tog"><input type="checkbox" name="fgrp" value="${esc(g.id)}"${!it.groups || it.groups.includes(g.id) ? ' checked' : ''}><span>👥 ${esc(g.name)}</span></label>`).join('')}</div>` : ''}</fieldset>
     <label>${t('whatIsIt')} <input id="fTitle" maxlength="120" required value="${esc(it.title)}" placeholder="${t('titlePh')}"></label>
@@ -1096,14 +1104,20 @@ function itemDialog(item, preset = {}) {
       p_id: item?.id || null, p_recipient: recipient, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
       p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_priority: +$('#fPrio').value,
       p_tags: tags, p_shop: shopSel === '__other' ? $('#fShopName').value : shopSel || null, p_city: $('#fCity').value,
-      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis(), ...groupsArg()
+      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis() === 'all', p_only_me: getVis() === 'me' && isForOther(recipient), ...groupsArg()
     };
-    if (args.p_groups && !args.p_groups.length && S.groups.length > 1) { toast(t('pickAGroup')); return false; }
+    if (document.querySelector('input[name="fgrp"]') && !document.querySelector('input[name="fgrp"]:checked')) { toast(t('pickAGroup')); return false; }
     return (await act('save_item', args, item ? t('saved') : t('added'))) !== false;
   });
 
-  const setVis = v => { document.querySelector(`input[name="fvis"][value="${v ? 1 : 0}"]`).checked = true; };
-  setVis(item ? item.visible : !it.recipient_id || it.recipient_id === S.me);
+  // the "givers" choice only exists for someone else; it is the default there (a surprise)
+  const setVis = v => {
+    const other = isForOther($('#fFor').value || null);
+    $('#fvisGivers').hidden = !other; $('#fvisMe').textContent = t(other ? 'visMe' : 'visPrivate');
+    if (!other && v === 'givers') v = 'me';
+    document.querySelector(`input[name="fvis"][value="${v}"]`).checked = true;
+  };
+  setVis(item ? visOf(item) : isForOther(it.recipient_id || null) ? 'givers' : 'all');
   document.querySelectorAll('input[name="fvis"]').forEach(x => x.addEventListener('change', () => hint()));
   const showImg = () => {
     const u = S.photo?.url;
@@ -1129,7 +1143,7 @@ function itemDialog(item, preset = {}) {
   };
   showImg(); hint(); dup();
   // a new person gets the safe default again: surprises start private
-  $('#fFor').addEventListener('change', () => { const r = $('#fFor').value; setVis(!r || r === S.me); hint(); dup(); });
+  $('#fFor').addEventListener('change', () => { setVis(isForOther($('#fFor').value || null) ? 'givers' : 'all'); hint(); dup(); });
   $('#fTitle').addEventListener('input', () => { dup(); autoTag(); });
   document.querySelectorAll('input[name="ftag"]').forEach(x => x.addEventListener('change', () => { touchedTags = true; }));
   $('#fShop').addEventListener('change', () => { $('#fShopNameL').hidden = $('#fShop').value !== '__other'; });
@@ -1262,6 +1276,19 @@ function giversDialog(i) {
     return (await act('set_givers', { p_id: i.id, p_givers: g }, t('saved'))) !== false;
   });
 }
+// who sees an idea about someone else: three choices
+function visDialog(i) {
+  const name = nameOf(i.recipient_id), cur = visOf(i), taken = !!(i.claimed_by_id || i.contributions.length);
+  const row = v => `<label class="tog vrow"><input type="radio" name="vdlg" value="${v}"${v === cur ? ' checked' : ''}${v === 'me' && taken ? ' disabled' : ''}>
+    <span>${VIS_ICON[v]} <b>${esc(visLabel(i.recipient_id, v))}</b><small>${esc(visHint(i.recipient_id, v))}</small></span></label>`;
+  openDialog(t('visibility'), `<div class="toggles vlist">${['me', 'givers', 'all'].map(row).join('')}</div>${taken ? `<p class="note">${t('visTakenNote')}</p>` : ''}`,
+  async () => {
+    const v = document.querySelector('input[name="vdlg"]:checked').value;
+    if (v === cur) return true;
+    if (v === 'all' && !confirm(t('visSure', { name }))) return false;
+    return (await act('set_vis', { p_id: i.id, p_vis: v }, visHint(i.recipient_id, v))) !== false;
+  });
+}
 function historyDialog() {
   openDialog(t('addPast'), `
     <label>${t('forWhom')} <select id="hFor" required>${peopleOpts(S.histPerson || '')}</select></label>
@@ -1319,9 +1346,9 @@ $('#view').addEventListener('click', e => {
     case 'setGivers': return giversDialog(S.items.find(x => x.id === id));
     case 'vis': {
       if (!it) return;
-      const go = () => act('set_visible', { p_id: id, p_visible: !it.visible }, visHint(it.recipient_id, !it.visible));
-      const reveals = !it.visible && it.recipient_id && it.recipient_id !== S.me;   // cannot be unseen
-      return reveals ? confirmTwice(b, t('visSure', { name: nameOf(it.recipient_id) }), go) : go();
+      if (isForOther(it.recipient_id)) return visDialog(it);
+      const v = it.visible ? 'me' : 'all';
+      return act('set_vis', { p_id: id, p_vis: v }, visHint(it.recipient_id, v));
     }
     case 'selOn': S.sel = new Set(); return render();
     case 'selOff': S.sel = null; return render();
@@ -1332,9 +1359,10 @@ $('#view').addEventListener('click', e => {
       return renderSelBar();
     }
     case 'selVis': {
-      const v = b.dataset.v === '1', list = picks().filter(i => S.sel.has(i.id) && i.visible !== v);
+      const v = b.dataset.v, list = picks().filter(i => S.sel.has(i.id) && visOf(i) !== v && (v !== 'givers' || isForOther(i.recipient_id))
+        && (v !== 'me' || !(i.claimed_by_id || i.contributions.length)));
       if (!list.length) return toast(t('nothingToChange'));
-      const other = v && P(S.view) && S.view !== S.me;
+      const other = v === 'all' && P(S.view) && S.view !== S.me;
       return other ? confirmTwice(b, t('visSureN', { n: list.length, name: nameOf(S.view) }), () => setVisibleMany(list, v)) : setVisibleMany(list, v);
     }
     case 'unclaim': return act('claim', { p_id: id, p_claim: false });

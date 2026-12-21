@@ -291,3 +291,9 @@ button,a,select,label{-webkit-tap-highlight-color:transparent;touch-action:manip
 .fb .inline{margin-top:8px;flex-wrap:wrap}
 .fb .fbSt{width:auto;flex:0 0 auto}
 .fb .fbReply{flex:1 1 180px}
+
+/* who sees an idea */
+.vlist{flex-direction:column;align-items:stretch}
+.vlist .vrow span{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;border-radius:14px;padding:10px 14px}
+.vlist .vrow small{font-weight:400;opacity:.8}
+.vlist .vrow input:disabled+span{opacity:.45}

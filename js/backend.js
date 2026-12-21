@@ -134,7 +134,7 @@ function demo() {
   const inCircle = (d, me, pid) => pid === me || mine(d, me).some(g => g.members.some(m => m.id === pid));
   const seesList = (d, me, pid, gs) => pid === me || mine(d, me).some(g => (!gs || gs.includes(g.id)) && g.members.some(m => m.id === pid && m.show_list));
   const reaches = (d, me, i) => i.added_by_id === me || i.claimed_by_id === me || (i.with_ids || []).includes(me) || i.recipient_id === me || i.contributions.some(c => c.person_id === me)
-    || (i.recipient_id ? seesList(d, me, i.recipient_id, i.groups) : mine(d, me).some(g => (!i.groups || i.groups.includes(g.id)) && g.members.some(m => m.id === i.added_by_id)));
+    || (i.recipient_id ? (!i.only_me || !!i.given_at) && seesList(d, me, i.recipient_id, i.groups) : mine(d, me).some(g => (!i.groups || i.groups.includes(g.id)) && g.members.some(m => m.id === i.added_by_id)));
   const myGroups = (d, me, gs) => { if (!gs || !gs.length) return null; const v = gs.filter(id => mine(d, me).some(g => g.id === id)); if (!v.length) fail('not_allowed'); return v; };
   const adminOf = (d, me, gid) => { const g = d.groups.find(x => x.id === gid); if (!g || !g.members.some(m => m.id === me && m.admin)) fail('not_allowed'); return g; };
   const codeOk = (d, code, gid) => { const c = String(code || '').trim(); if (c.length < 6) fail('code_short'); if (d.groups.some(g => g.id !== gid && g.code.toLowerCase() === c.toLowerCase())) fail('code_taken'); return c; };
@@ -295,6 +295,9 @@ function demo() {
       const f = { recipient_id: a.p_recipient || null, title: trim(a.p_title), url: trim(a.p_url), image_url: trim(a.p_image_url),
         price: a.p_price, notes: trim(a.p_notes), priority: a.p_priority || 2, tags: a.p_tags || [], shop: trim(a.p_shop),
         city: trim(a.p_city), occasion_id: a.p_occasion || null, visible: a.p_visible };
+      const old = a.p_id && d.items.find(i => i.id === a.p_id);
+      f.only_me = !!(a.p_only_me ?? old?.only_me) && !f.visible && !!f.recipient_id && f.recipient_id !== me;
+      if (f.only_me && old && (old.claimed_by_id || old.contributions.length)) fail('not_allowed');
       if (f.recipient_id && !seesList(d, me, f.recipient_id)) fail('not_allowed');
       if (a.p_groups) f.groups = myGroups(d, me, a.p_groups);
       if (!a.p_id) {
@@ -306,6 +309,12 @@ function demo() {
       if (!it) fail('not_allowed');
       Object.assign(it, f); return it.id;
     },
+    set_vis(d, me, { p_id, p_vis }) {
+      const it = d.items.find(i => i.id === p_id && i.added_by_id === me && !i.archived && !i.given_at);
+      const other = it && it.recipient_id && it.recipient_id !== me;
+      if (!it || !['me', 'givers', 'all'].includes(p_vis) || (p_vis === 'givers' && !other) || (p_vis === 'me' && (it.claimed_by_id || it.contributions.length))) fail('not_allowed');
+      it.visible = p_vis === 'all'; it.only_me = p_vis === 'me' && !!other;
+    },
     set_visible(d, me, { p_id, p_visible }) {
       const it = d.items.find(i => i.id === p_id && i.added_by_id === me && !i.archived && !i.given_at);
       if (!it) fail('not_allowed');
@@ -314,6 +323,7 @@ function demo() {
     assign(d, me, { p_id, p_recipient }) {
       const it = d.items.find(i => i.id === p_id && !i.recipient_id && !i.given_at);
       if (!it) fail('not_allowed');
+      it.only_me = !shown(it) && p_recipient !== it.added_by_id;
       it.recipient_id = p_recipient; it.visible = p_recipient === it.added_by_id;
     },
     delete_item(d, me, { p_id }) {
@@ -362,7 +372,7 @@ function demo() {
     },
     claim_with(d, me, { p_id, p_with }) {
       const it = d.items.find(i => i.id === p_id);
-      if (!it || it.given_at || it.archived || !(it.claimed_by_id === me || (it.with_ids || []).includes(me))) fail('not_allowed');
+      if (!it || it.given_at || it.archived || it.only_me || !(it.claimed_by_id === me || (it.with_ids || []).includes(me))) fail('not_allowed');
       it.with_ids = [...new Set(p_with || [])].filter(x => x !== it.claimed_by_id && x !== it.recipient_id && inCircle(d, me, x) && seesList(d, x, it.recipient_id));
     },
     set_givers(d, me, { p_id, p_givers }) {
