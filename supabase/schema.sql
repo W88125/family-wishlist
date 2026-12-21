@@ -1,6 +1,6 @@
--- Family wishlist database (version 7)
+-- Family wishlist database (version 8)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
--- Before the first run, change the family code on the LAST line.
+-- Before the first run, change the family code near the end (it becomes the code of the first group).
 --
 -- How access works
 --  * No email. Each device gets an anonymous Supabase session (turn on
@@ -16,7 +16,11 @@
 --  * Each idea is private or visible. For someone else: private hides it from that
 --    person. On your own list or among open ideas: private means only you see it.
 --  * Family members who have not joined (kids, grandparents) are "managed":
---    anyone in the family can edit their profile and list.
+--    anyone who shares a group with them can edit their profile and list.
+--  * Groups (version 8): the family is the first group; anyone can create more
+--    (friends, colleagues), each with its own code. You only see people you share
+--    a group with. Each person chooses, group by group, whether that group sees
+--    their list, and each idea can be narrowed to some groups.
 
 
 -- ---------- tables ----------
@@ -113,6 +117,29 @@ do $$ begin
   end if;
 end $$;
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid);
+drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean);
+
+-- ---------- groups (version 8) ----------
+create table if not exists public.wl_groups (
+  id         uuid primary key default gen_random_uuid(),
+  name       text not null check (char_length(btrim(name)) between 1 and 40),
+  code       text not null check (char_length(btrim(code)) between 1 and 100),
+  open       boolean not null default true,     -- true: any member can add people; false: only admins
+  created_by uuid references public.wl_people(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists wl_groups_code_key on public.wl_groups (lower(btrim(code)));
+create table if not exists public.wl_members (
+  group_id   uuid not null references public.wl_groups(id) on delete cascade,
+  person_id  uuid not null references public.wl_people(id) on delete cascade,
+  admin      boolean not null default false,
+  show_list  boolean not null default true,     -- this group sees the person's list
+  created_at timestamptz not null default now(),
+  primary key (group_id, person_id)
+);
+create index if not exists wl_members_person on public.wl_members (person_id);
+-- null: every group that sees the list; otherwise only these groups
+alter table public.wl_items add column if not exists groups uuid[];
 
 create table if not exists public.wl_contrib (
   item_id    uuid not null references public.wl_items(id) on delete cascade,
@@ -168,6 +195,8 @@ alter table public.wl_sessions  enable row level security;
 alter table public.wl_tries     enable row level security;
 alter table public.wl_series    enable row level security;
 alter table public.wl_series_gifts enable row level security;
+alter table public.wl_groups    enable row level security;
+alter table public.wl_members   enable row level security;
 revoke all on public.wl_config, public.wl_people, public.wl_occasions, public.wl_items,
               public.wl_contrib, public.wl_ai_usage, public.wl_sessions, public.wl_tries,
               public.wl_series, public.wl_series_gifts from anon, authenticated;
@@ -187,11 +216,57 @@ begin
   return v;
 end $$;
 
+-- people who share at least one group with p_me (p_me included)
+create or replace function public.wl_circle(p_me uuid)
+returns setof uuid language sql stable security definer set search_path = public as $$
+  select p_me union
+  select b.person_id from wl_members a join wl_members b on b.group_id = a.group_id where a.person_id = p_me;
+$$;
+create or replace function public.wl_in_circle(p_me uuid, p_person uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select p_person = p_me or exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
+    where a.person_id = p_me and b.person_id = p_person);
+$$;
+-- p_me sees p_person's list through at least one group (restricted to p_groups when given)
+create or replace function public.wl_sees_list(p_me uuid, p_person uuid, p_groups uuid[] default null)
+returns boolean language sql stable security definer set search_path = public as $$
+  select p_person = p_me or exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
+    where a.person_id = p_me and b.person_id = p_person and b.show_list
+      and (p_groups is null or a.group_id = any (p_groups)));
+$$;
+-- an idea reaches p_me: they take part in it, it is on their own list, or a group lets them see it
+create or replace function public.wl_reaches(p_id uuid, p_me uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from wl_items i where i.id = p_id and (
+    i.added_by_id = p_me or i.claimed_by_id = p_me or i.recipient_id = p_me
+    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = p_me)
+    or (i.recipient_id is not null and wl_sees_list(p_me, i.recipient_id, i.groups))
+    or (i.recipient_id is null and exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
+          where a.person_id = p_me and b.person_id = i.added_by_id and (i.groups is null or a.group_id = any (i.groups))))));
+$$;
+-- keeps only the groups p_me belongs to; '{}' means every group (stored as null)
+create or replace function public.wl_my_groups(p_me uuid, p_groups uuid[])
+returns uuid[] language plpgsql stable security definer set search_path = public as $$
+declare v uuid[];
+begin
+  if p_groups is null or cardinality(p_groups) = 0 then return null; end if;
+  select array_agg(distinct m.group_id) into v from wl_members m where m.person_id = p_me and m.group_id = any (p_groups);
+  if v is null then raise exception 'not_allowed'; end if;
+  return v;
+end $$;
+-- admin, or a member of a group open to everyone
+create or replace function public.wl_can_add(p_group uuid, p_me uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from wl_members m join wl_groups g on g.id = m.group_id
+    where m.group_id = p_group and m.person_id = p_me and (m.admin or g.open));
+$$;
+
 -- true when the person may edit this profile/list: themselves, or a managed person (never joined)
 create or replace function public.wl_can_manage(p_person uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from wl_people p where p.id = p_person
-    and (not p.joined or exists (select 1 from wl_sessions s where s.user_id = auth.uid() and s.person_id = p.id)));
+    and (exists (select 1 from wl_sessions s where s.user_id = auth.uid() and s.person_id = p.id)
+         or (not p.joined and exists (select 1 from wl_sessions s where s.user_id = auth.uid() and wl_in_circle(s.person_id, p.id)))));
 $$;
 
 -- used by the photo upload rule, which runs as the member and cannot read the tables itself
@@ -218,8 +293,7 @@ begin
   insert into wl_tries (user_id) values (auth.uid())
   on conflict (user_id) do update set fails = wl_tries.fails returning * into tr;   -- also locks the row
   if tr.locked_until > now() then return 'too_many'; end if;
-  if exists (select 1 from wl_config c where c.key = 'family_code'
-             and lower(btrim(c.value #>> '{}')) = lower(btrim(p_code))) then
+  if exists (select 1 from wl_groups g where lower(btrim(g.code)) = lower(btrim(p_code))) then
     update wl_tries t set fails = 0, locked_until = null where t.user_id = auth.uid();
     return null;
   end if;
@@ -238,13 +312,15 @@ begin
   if e is not null then return jsonb_build_object('error', e); end if;
   return jsonb_build_object('people', coalesce((
     select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'has_pin', p.pin_hash is not null) order by lower(p.name))
-    from wl_people p), '[]'::jsonb));
+    from wl_people p join wl_members m on m.person_id = p.id join wl_groups g on g.id = m.group_id
+    where lower(btrim(g.code)) = lower(btrim(p_code))), '[]'::jsonb));
 end $$;
 
 -- signs this device in as a person. Without a PIN yet, p_pin becomes their PIN.
 create or replace function public.wl_join(p_code text, p_person uuid, p_name text, p_pin text)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare e text := wl_check_code(p_code); who wl_people%rowtype; n text := btrim(coalesce(p_name, '')); h text;
+  grp uuid := (select g.id from wl_groups g where lower(btrim(g.code)) = lower(btrim(p_code)));
 begin
   if e is not null then return jsonb_build_object('error', e); end if;
   if p_pin is null or p_pin !~ '^[0-9]{4}$' then return jsonb_build_object('error', 'pin_format'); end if;
@@ -252,8 +328,12 @@ begin
     if n = '' then return jsonb_build_object('error', 'name_required'); end if;
     insert into wl_people (name) values (n) on conflict do nothing returning * into who;
     if who.id is null then return jsonb_build_object('error', 'name_taken'); end if;
+    -- the first person in a group runs it
+    insert into wl_members (group_id, person_id, admin)
+    values (grp, who.id, not exists (select 1 from wl_members m where m.group_id = grp and m.admin));
   else
-    select * into who from wl_people p where p.id = p_person for update;
+    select * into who from wl_people p where p.id = p_person
+       and exists (select 1 from wl_members m where m.group_id = grp and m.person_id = p.id) for update;
     if who.id is null then return jsonb_build_object('error', 'not_allowed'); end if;
   end if;
   h := encode(sha256(convert_to(who.id::text || ':' || p_pin, 'UTF8')), 'hex');
@@ -283,7 +363,7 @@ $$;
 create or replace function public.wl_reset_pin(p_person uuid)
 returns void language plpgsql security definer set search_path = public as $$
 begin
-  perform wl_viewer();
+  if not wl_in_circle(wl_viewer(), p_person) then raise exception 'not_allowed'; end if;
   update wl_people p set pin_hash = null, pin_fails = 0, pin_locked_until = null where p.id = p_person;
   delete from wl_sessions s where s.person_id = p_person;
 end $$;
@@ -295,18 +375,26 @@ declare me uuid := wl_viewer();
 begin
   return jsonb_build_object(
     'me', me,
+    'groups', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', g.id, 'name', g.name, 'open', g.open, 'created_by', g.created_by,
+        'code', case when mine.admin or g.open then g.code end,
+        'members', (select jsonb_agg(jsonb_build_object('id', m.person_id, 'admin', m.admin, 'show_list', m.show_list) order by m.created_at)
+                      from wl_members m where m.group_id = g.id)
+      ) order by g.created_at) from wl_groups g join wl_members mine on mine.group_id = g.id and mine.person_id = me), '[]'::jsonb),
     'config', coalesce((select jsonb_object_agg(c.key, c.value) from wl_config c where c.key <> 'family_code'), '{}'::jsonb),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
         'id', p.id, 'name', p.name, 'linked', p.joined, 'birthday', p.birthday, 'city', p.city,
-        'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget, 'owned_ideas', p.owned_ideas)
-        order by lower(p.name)) from wl_people p), '[]'::jsonb),
-    'occasions', coalesce((select jsonb_agg(to_jsonb(o) order by o.date) from wl_occasions o), '[]'::jsonb),
+        'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget, 'owned_ideas', p.owned_ideas,
+        'list_shown', wl_sees_list(me, p.id))
+        order by lower(p.name)) from wl_people p where p.id in (select wl_circle(me))), '[]'::jsonb),
+    'occasions', coalesce((select jsonb_agg(to_jsonb(o) order by o.date) from wl_occasions o
+        where o.person_id is null or wl_in_circle(me, o.person_id)), '[]'::jsonb),
     'items', coalesce((select jsonb_agg(
         jsonb_build_object(
           'id', i.id, 'recipient_id', i.recipient_id, 'added_by_id', i.added_by_id, 'title', i.title, 'url', i.url,
           'image_url', i.image_url, 'price', i.price, 'notes', i.notes, 'priority', i.priority, 'tags', i.tags,
           'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived, 'visible', i.visible,
-          'given_at', i.given_at, 'created_at', i.created_at,
+          'given_at', i.given_at, 'created_at', i.created_at, 'groups', i.groups,
           'given_by_id', case when i.given_at is not null then i.given_by_id end,
           'claimed_by_id', case when i.recipient_id = me and i.given_at is null then null else i.claimed_by_id end,
           'purchased', case when i.recipient_id = me and i.given_at is null then false else i.purchased end,
@@ -315,7 +403,7 @@ begin
                          from wl_contrib c where c.item_id = i.id), '[]'::jsonb) end
         ) order by i.priority, i.created_at)
       from wl_items i
-      where i.given_at is not null
+      where wl_reaches(i.id, me) and (i.given_at is not null
          or (
               (i.added_by_id = me or i.claimed_by_id = me
                or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me)
@@ -323,7 +411,7 @@ begin
                or (i.recipient_id is not null and i.recipient_id <> me and i.recipient_id <> i.added_by_id))
               and (not i.archived or i.claimed_by_id = me
                    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me))
-            )), '[]'::jsonb),
+            ))), '[]'::jsonb),
     'series', coalesce((select jsonb_agg(
         jsonb_build_object(
           'id', s.id, 'person_id', s.person_id, 'added_by_id', s.added_by_id, 'title', s.title, 'author', s.author, 'url', s.url,
@@ -334,21 +422,27 @@ begin
                          from wl_series_gifts g where g.series_id = s.id), '[]'::jsonb) end
         ) order by lower(s.title))
       from wl_series s
-      where not s.archived
+      where (not s.archived and (s.added_by_id = me or wl_sees_list(me, s.person_id)))
          or (s.person_id <> me and exists (select 1 from wl_series_gifts g where g.series_id = s.id and g.person_id = me))), '[]'::jsonb)
   );
 end $$;
 
 -- ---------- profiles ----------
-create or replace function public.wl_add_member(p_name text)
+-- a new person who has not joined (kids, grandparents), added to a group
+-- (by default the oldest group the caller may add people to)
+create or replace function public.wl_add_member(p_name text, p_group uuid default null)
 returns uuid language plpgsql security definer set search_path = public as $$
-declare v uuid; n text := btrim(p_name);
+declare me uuid := wl_viewer(); v uuid; n text := btrim(p_name);
+  grp uuid := coalesce(p_group, (select m.group_id from wl_members m join wl_groups g on g.id = m.group_id
+                                  where m.person_id = me and (m.admin or g.open) order by g.created_at limit 1));
 begin
-  perform wl_viewer();
+  if grp is null or not wl_can_add(grp, me) then raise exception 'not_allowed'; end if;
   if exists (select 1 from wl_people p where lower(btrim(p.name)) = lower(n)) then raise exception 'name_taken'; end if;
   insert into wl_people (name) values (n) returning id into v;
+  insert into wl_members (group_id, person_id) values (grp, v);
   return v;
 end $$;
+drop function if exists public.wl_add_member(text);
 
 create or replace function public.wl_save_profile(
   p_person uuid, p_name text, p_birthday date, p_city text, p_age_group text,
@@ -369,8 +463,7 @@ create or replace function public.wl_idea_owned(p_person uuid, p_idea text, p_ow
 returns void language plpgsql security definer set search_path = public as $$
 declare v text := btrim(coalesce(p_idea, ''));
 begin
-  perform wl_viewer();
-  if char_length(v) not between 1 and 120 then raise exception 'not_allowed'; end if;
+  if char_length(v) not between 1 and 120 or not wl_in_circle(wl_viewer(), p_person) then raise exception 'not_allowed'; end if;
   update wl_people p set owned_ideas = case when p_owned and cardinality(p.owned_ideas) < 300
       then array_append(array_remove(p.owned_ideas, v), v) else array_remove(p.owned_ideas, v) end
   where p.id = p_person;
@@ -380,23 +473,26 @@ end $$;
 create or replace function public.wl_save_item(
   p_id uuid, p_recipient uuid, p_title text, p_url text, p_image_url text, p_price numeric,
   p_notes text, p_priority int, p_tags text[], p_shop text, p_city text, p_occasion uuid,
-  p_visible boolean default null      -- null: keep it as it is, or the usual default for a new idea
+  p_visible boolean default null,     -- null: keep it as it is, or the usual default for a new idea
+  p_groups uuid[] default null        -- null: keep; '{}': every group; otherwise only these groups
 ) returns uuid language plpgsql security definer set search_path = public as $$
-declare me uuid := wl_viewer(); v uuid;
+declare me uuid := wl_viewer(); v uuid; gs uuid[] := wl_my_groups(me, p_groups);
 begin
+  if p_recipient is not null and not wl_sees_list(me, p_recipient) then raise exception 'not_allowed'; end if;
   if p_id is null then
-    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible)
+    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible, groups)
     values (p_recipient, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), coalesce(p_priority, 2), coalesce(p_tags, '{}'),
             nullif(btrim(p_shop), ''), nullif(btrim(p_city), ''), p_occasion,
-            coalesce(p_visible, p_recipient is null or p_recipient = me))
+            coalesce(p_visible, p_recipient is null or p_recipient = me), gs)
     returning id into v;
   else
     update wl_items i set
       recipient_id = p_recipient, title = btrim(p_title), url = nullif(btrim(p_url), ''),
       image_url = nullif(btrim(p_image_url), ''), price = p_price, notes = nullif(btrim(p_notes), ''),
       priority = coalesce(p_priority, 2), tags = coalesce(p_tags, '{}'), shop = nullif(btrim(p_shop), ''),
-      city = nullif(btrim(p_city), ''), occasion_id = p_occasion, visible = coalesce(p_visible, i.visible)
+      city = nullif(btrim(p_city), ''), occasion_id = p_occasion, visible = coalesce(p_visible, i.visible),
+      groups = case when p_groups is null then i.groups else gs end
     where i.id = p_id and i.added_by_id = me and not i.archived and i.given_at is null
     returning i.id into v;
     if v is null then raise exception 'not_allowed'; end if;
@@ -419,6 +515,7 @@ create or replace function public.wl_assign(p_id uuid, p_recipient uuid)
 returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
+  if not wl_reaches(p_id, me) or not wl_sees_list(me, p_recipient) then raise exception 'not_allowed'; end if;
   update wl_items i set recipient_id = p_recipient, visible = (p_recipient = i.added_by_id)
    where i.id = p_id and i.recipient_id is null and i.given_at is null and (i.visible or i.added_by_id = me);
   get diagnostics n = row_count;
@@ -448,6 +545,7 @@ returns void language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); n int;
 begin
   if p_claim then
+    if not wl_reaches(p_id, me) then raise exception 'not_allowed'; end if;
     update wl_items i set claimed_by_id = me
      where i.id = p_id and i.recipient_id is not null and i.recipient_id <> me and i.claimed_by_id is null
        and not i.archived and i.given_at is null
@@ -474,7 +572,8 @@ begin
     end if;
     return;
   end if;
-  if it.id is null or it.recipient_id is null or it.recipient_id = me or it.claimed_by_id is not null
+  if it.id is null or not wl_reaches(p_id, me) then raise exception 'not_allowed'; end if;
+  if it.recipient_id is null or it.recipient_id = me or it.claimed_by_id is not null
      or it.archived or it.given_at is not null then
     raise exception 'already_claimed';
   end if;
@@ -507,6 +606,7 @@ create or replace function public.wl_add_history(p_recipient uuid, p_title text,
 returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); v uuid;
 begin
+  if not wl_in_circle(me, p_recipient) or (p_giver is not null and not wl_in_circle(me, p_giver)) then raise exception 'not_allowed'; end if;
   insert into wl_items (recipient_id, added_by_id, title, notes, given_at, given_by_id, purchased)
   values (p_recipient, me, btrim(p_title), nullif(btrim(p_notes), ''), coalesce(p_given_at, current_date), coalesce(p_giver, me), true)
   returning id into v;
@@ -536,6 +636,7 @@ create or replace function public.wl_save_series(
 declare me uuid := wl_viewer(); v uuid; o int[] := wl_volumes(p_owned, p_total);
 begin
   if p_id is null then
+    if not wl_sees_list(me, p_person) then raise exception 'not_allowed'; end if;
     insert into wl_series (person_id, added_by_id, title, author, url, image_url, price, notes, total, running, owned, ordered)
     values (p_person, me, btrim(p_title), nullif(btrim(p_author), ''), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), p_total, coalesce(p_running, false), o, wl_volumes(p_ordered, p_total, o))
@@ -585,7 +686,7 @@ begin
   if p_claim then
     insert into wl_series_gifts (series_id, volume, person_id)
     select s.id, p_volume, me from wl_series s
-     where s.id = p_id and s.person_id <> me and not s.archived and p_volume between 1 and s.total
+     where s.id = p_id and s.person_id <> me and wl_sees_list(me, s.person_id) and not s.archived and p_volume between 1 and s.total
        and not (p_volume = any (s.owned)) and not (p_volume = any (s.ordered))
     on conflict do nothing;
     get diagnostics n = row_count;
@@ -627,6 +728,10 @@ create or replace function public.wl_save_occasion(p_id uuid, p_name text, p_dat
 returns uuid language plpgsql security definer set search_path = public as $$
 declare me uuid := wl_viewer(); v uuid;
 begin
+  if (p_person is not null and not wl_in_circle(me, p_person))
+     or exists (select 1 from wl_occasions o where o.id = p_id and o.person_id is not null and not wl_in_circle(me, o.person_id)) then
+    raise exception 'not_allowed';
+  end if;
   if p_id is null then
     insert into wl_occasions (name, date, person_id) values (btrim(p_name), p_date, p_person) returning id into v;
   else
@@ -637,9 +742,9 @@ end $$;
 
 create or replace function public.wl_delete_occasion(p_id uuid)
 returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
 begin
-  perform wl_viewer();
-  delete from wl_occasions o where o.id = p_id;
+  delete from wl_occasions o where o.id = p_id and (o.person_id is null or wl_in_circle(me, o.person_id));
 end $$;
 
 create or replace function public.wl_save_settings(p_platforms jsonb, p_cities jsonb)
@@ -652,6 +757,110 @@ begin
   end if;
   insert into wl_config (key, value) values ('platforms', p_platforms), ('cities', p_cities)
   on conflict (key) do update set value = excluded.value;
+end $$;
+
+-- ---------- groups ----------
+-- codes: at least 6 characters, and no two groups share one
+create or replace function public.wl_code_check(p_code text, p_group uuid)
+returns text language plpgsql stable security definer set search_path = public as $$
+declare c text := btrim(coalesce(p_code, ''));
+begin
+  if char_length(c) < 6 or char_length(c) > 100 then raise exception 'code_short'; end if;
+  if exists (select 1 from wl_groups g where lower(btrim(g.code)) = lower(c) and g.id is distinct from p_group) then
+    raise exception 'code_taken';
+  end if;
+  return c;
+end $$;
+
+create or replace function public.wl_create_group(p_name text, p_code text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); v uuid;
+begin
+  if (select count(*) from wl_members m where m.person_id = me) >= 20 then raise exception 'too_many'; end if;
+  insert into wl_groups (name, code, created_by) values (btrim(p_name), wl_code_check(p_code, null), me) returning id into v;
+  insert into wl_members (group_id, person_id, admin) values (v, me, true);
+  return v;
+end $$;
+
+-- admins only
+create or replace function public.wl_save_group(p_id uuid, p_name text, p_code text, p_open boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not exists (select 1 from wl_members m where m.group_id = p_id and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  update wl_groups g set name = btrim(p_name), code = wl_code_check(p_code, p_id), open = coalesce(p_open, g.open) where g.id = p_id;
+end $$;
+
+-- ideas meant only for this group become visible to no group (never wider than intended)
+create or replace function public.wl_delete_group(p_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not exists (select 1 from wl_members m where m.group_id = p_id and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  update wl_items i set groups = array_remove(i.groups, p_id) where p_id = any (i.groups);
+  delete from wl_groups g where g.id = p_id;
+end $$;
+
+-- adds someone the caller already shares a group with
+create or replace function public.wl_group_add(p_group uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not wl_can_add(p_group, me) or not wl_in_circle(me, p_person) then raise exception 'not_allowed'; end if;
+  insert into wl_members (group_id, person_id) values (p_group, p_person) on conflict do nothing;
+end $$;
+
+-- admins remove anyone; everyone can leave. The last admin hands over to the oldest member;
+-- an empty group is deleted.
+create or replace function public.wl_group_remove(p_group uuid, p_person uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not (p_person = me or exists (select 1 from wl_members m where m.group_id = p_group and m.person_id = me and m.admin)) then
+    raise exception 'not_allowed';
+  end if;
+  delete from wl_members m where m.group_id = p_group and m.person_id = p_person;
+  if not exists (select 1 from wl_members m where m.group_id = p_group) then
+    update wl_items i set groups = array_remove(i.groups, p_group) where p_group = any (i.groups);
+    delete from wl_groups g where g.id = p_group;
+  elsif not exists (select 1 from wl_members m where m.group_id = p_group and m.admin) then
+    update wl_members m set admin = true where (m.group_id, m.person_id) =
+      (select m2.group_id, m2.person_id from wl_members m2 join wl_people p on p.id = m2.person_id
+        where m2.group_id = p_group order by p.joined desc, m2.created_at limit 1);
+  end if;
+end $$;
+
+create or replace function public.wl_group_admin(p_group uuid, p_person uuid, p_admin boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer();
+begin
+  if not exists (select 1 from wl_members m where m.group_id = p_group and m.person_id = me and m.admin) then raise exception 'not_allowed'; end if;
+  if not p_admin and not exists (select 1 from wl_members m where m.group_id = p_group and m.admin and m.person_id <> p_person) then
+    raise exception 'last_admin';
+  end if;
+  update wl_members m set admin = p_admin where m.group_id = p_group and m.person_id = p_person;
+end $$;
+
+-- whether this group sees the person's list (yourself, or someone you manage)
+create or replace function public.wl_group_show(p_group uuid, p_person uuid, p_show boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); n int;
+begin
+  if not wl_can_manage(p_person) or not wl_in_circle(me, p_person) then raise exception 'not_allowed'; end if;
+  update wl_members m set show_list = coalesce(p_show, true) where m.group_id = p_group and m.person_id = p_person;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'not_allowed'; end if;
+end $$;
+
+-- joining another group with its code, once signed in. Returns {"group": id} or {"error": ...}
+create or replace function public.wl_join_group(p_code text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare me uuid := wl_viewer(); e text := wl_check_code(p_code); grp uuid;
+begin
+  if e is not null then return jsonb_build_object('error', e); end if;
+  select g.id into grp from wl_groups g where lower(btrim(g.code)) = lower(btrim(p_code));
+  insert into wl_members (group_id, person_id) values (grp, me) on conflict do nothing;
+  return jsonb_build_object('group', grp);
 end $$;
 
 -- ---------- AI recommendations (used by the "recommend" edge function) ----------
@@ -685,9 +894,17 @@ grant execute on function
   public.wl_leave(),
   public.wl_reset_pin(uuid),
   public.wl_state(),
-  public.wl_add_member(text),
+  public.wl_add_member(text, uuid),
+  public.wl_create_group(text, text),
+  public.wl_save_group(uuid, text, text, boolean),
+  public.wl_delete_group(uuid),
+  public.wl_group_add(uuid, uuid),
+  public.wl_group_remove(uuid, uuid),
+  public.wl_group_admin(uuid, uuid, boolean),
+  public.wl_group_show(uuid, uuid, boolean),
+  public.wl_join_group(text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
-  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean),
+  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[]),
   public.wl_idea_owned(uuid, text, boolean),
   public.wl_set_visible(uuid, boolean),
   public.wl_assign(uuid, uuid),
@@ -719,3 +936,16 @@ on conflict (key) do nothing;
 -- before the first run. Later runs keep the code you already have.
 insert into public.wl_config (key, value) values ('family_code', to_jsonb('change-me'::text))
 on conflict (key) do nothing;
+
+-- The family becomes the first group (version 8): same code, everyone in it,
+-- and everyone who has already signed in can manage it.
+do $$
+declare g uuid;
+begin
+  if not exists (select 1 from public.wl_groups) then
+    insert into public.wl_groups (name, code, open)
+    values ('Family', (select c.value #>> '{}' from public.wl_config c where c.key = 'family_code'), true)
+    returning id into g;
+    insert into public.wl_members (group_id, person_id, admin) select g, p.id, p.joined from public.wl_people p;
+  end if;
+end $$;
