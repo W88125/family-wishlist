@@ -6,6 +6,7 @@ import { lookupSeries } from './lookup.js';
 import { parseNotes } from './quickadd.js';
 import { initFun, confetti, drawSparkles, greet } from './fun.js';
 import { openKids } from './kids.js';
+import { rankIdeas, SET_ASIDE } from './recs.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
 const C = window.WISHLIST_CONFIG || {};
@@ -115,20 +116,11 @@ const matchesFor = i => S.people.map(p => matchScore(p, itemTags(i), i.price, i.
 const AGE = { baby: 'b', kid: 'k', teen: 't', adult: 'a', senior: 's' };
 const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 const ownedIdeas = p => p.owned_ideas || [];
+// the next occasion for this person: their birthday or one for everyone
+const nextFor = pid => occasionsAll().find(o => daysUntil(o.date) >= 0 && (!o.person_id || o.person_id === pid));
 function recommend(pid) {
-  const p = P(pid), ss = { winter: 'w', spring: 'p', summer: 'u', autumn: 'f' }[seasonFor()];
-  const known = S.items.filter(i => i.recipient_id === pid).map(i => i.title);
-  const day = isoD(new Date());
-  const all = IDEAS.filter(x => !ownedIdeas(p).includes(x.en) && (!p.age_group || x.ages.includes(AGE[p.age_group])))
-    .map(x => {
-      const hits = [...x.tags.filter(tg => p.interests.includes(tg)), ...ownHits(p, x.en, x.fr)];
-      let s = hits.length * 3 + (x.seasons.includes(ss) ? 1 : 0);
-      if (p.budget != null) s += x.min <= p.budget ? 1 : -3;
-      if (known.some(k => similar(k, x.en) || similar(k, x.fr))) s -= 20;
-      return { x, s, hits, r: hash(x.id + day + pid) };
-    })
-    .filter(o => o.s > -5)
-    .sort((a, b) => b.s - a.s || a.r - b.r);
+  const all = rankIdeas(P(pid), { items: S.items, occasion: nextFor(pid), similar,
+    familySize: S.people.filter(x => x.list_shown !== false).length, today: new Date() }).filter(o => o.s > -4);
   const start = all.length ? S.recOffset % all.length : 0;
   return [...all.slice(start), ...all.slice(0, start)].slice(0, 6);
 }
@@ -562,22 +554,33 @@ function renderList() {
 
 function renderRecs() {
   const pid = S.view, l = getLang();
-  $('#recs').innerHTML = recommend(pid).map(({ x, hits }) => {
-    const title = x[l];
+  const p = P(pid), pr = p.prefs || {};
+  const why = ([k, v]) => t(k, { ...v, tag: v.tag ? tagLabel(v.tag, l) : '', occ: esc(v.occ || ''), what: esc(v.what || '') });
+  $('#recs').innerHTML = recommend(pid).map(({ x, why: reasons, fit, sizeKey }) => {
+    const title = x[l], hits = x.tags.filter(tg => p.interests.includes(tg));
+    const size = sizeKey && (pr[sizeKey] || (sizeKey === 'top' && pr.kids));
+    const tips = [size && t('sizeTip', { v: esc(size) }), pr.colours && x.tags.some(tg => ['fashion', 'home'].includes(tg)) && t('colourTip', { v: esc(pr.colours) })].filter(Boolean);
     const links = searchLinks(title, platforms(), P(pid).city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c }));
     return `<article class="card idea">
       <div class="body">
+        ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
         <h3>${esc(title)}</h3>
         <div class="meta"><span class="price">${esc(money(x.min))} – ${esc(money(x.max))}</span>${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
+        ${reasons.length ? `<ul class="why">${reasons.map(r => `<li>${why(r)}</li>`).join('')}</ul>` : ''}
+        ${tips.length ? `<p class="tips">${tips.join(' · ')}</p>` : ''}
         <details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>
         <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
-          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button></div>
+          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
+          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>
       </div></article>`;
   }).join('') || `<p class="note">${t('noMoreIdeas')}</p>`;
   const own = ownedIdeas(P(pid)), box = $('#ownedIdeas');
   box.hidden = !own.length;
-  box.innerHTML = `<summary>${t('ownedList', { n: own.length })}</summary><ul class="rows">${own.map(en => {
-    const name = IDEAS.find(x => x.en === en)?.[l] || en;
+  const aside = own.filter(x => x.startsWith(SET_ASIDE)).length;
+  box.innerHTML = `<summary>${t('ownedList', { n: own.length - aside })}${aside ? ' · ' + t('asideList', { n: aside }) : ''}</summary><ul class="rows">${own.map(key => {
+    let en = key.startsWith(SET_ASIDE) ? key.slice(SET_ASIDE.length) : key; const en0 = en;
+    const name = (IDEAS.find(x => x.en === en0)?.[l] || en) + (key !== en ? ' · ' + t('asideTag') : '');
+    en = key;
     return `<li><span>${esc(name)}</span><button type="button" class="link" data-act="unownIdea" data-idea="${esc(en)}" aria-label="${esc(t('suggestAgain') + ': ' + name)}">${t('suggestAgain')}</button></li>`;
   }).join('')}</ul>`;
   renderAi();
@@ -587,7 +590,7 @@ async function setIdeaOwned(pid, idea, owned) {
   const p = P(pid);
   p.owned_ideas = [...ownedIdeas(p).filter(x => x !== idea), ...(owned ? [idea] : [])];
   renderRecs();
-  try { await api.call('idea_owned', { p_person: pid, p_idea: idea, p_owned: owned }); toast(t(owned ? 'ownedToast' : 'unownedToast')); }
+  try { await api.call('idea_owned', { p_person: pid, p_idea: idea, p_owned: owned }); toast(t(owned ? (idea.startsWith(SET_ASIDE) ? 'asideToast' : 'ownedToast') : 'unownedToast')); }
   catch (e) { fail(e); try { await reload(); } catch {} }
 }
 

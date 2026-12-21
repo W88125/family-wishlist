@@ -384,3 +384,10 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .kStars button,.kDel{font-size:26px;background:none;border:0;cursor:pointer;padding:4px;min-width:44px;min-height:44px}
 .kStars button:disabled{cursor:default;opacity:.8}
 @media (prefers-reduced-motion:reduce){.kExit.holding i{transition:none;width:100%}.kTile{transition:none}}
+
+/* smarter suggestions */
+.card.idea .fit{align-self:flex-start;font:800 12px Nunito,sans-serif;border-radius:999px;padding:2px 10px;margin-bottom:6px;background:var(--soft);color:var(--link)}
+.card.idea .fit.great{background:var(--accent);color:var(--accent-ink)}
+.card.idea .why{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
+.card.idea .why li::before{content:"✓ ";color:var(--link);font-weight:800}
+.card.idea .tips{margin:6px 0 0;font-size:13px;opacity:.85}
