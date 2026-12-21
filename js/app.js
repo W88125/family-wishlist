@@ -173,6 +173,60 @@ $('#dlgForm').addEventListener('submit', async e => {
   try { if ((await dlgSubmit()) !== false) $('#dlg').close(); } finally { b.disabled = false; }
 });
 $('#dlgCancel').addEventListener('click', () => $('#dlg').close());
+
+/* ---------------- install guide ---------------- */
+let installEvt = null;                       // Android / computer Chrome: install in one tap
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installNow')?.removeAttribute('hidden'); });
+addEventListener('appinstalled', () => { installEvt = null; store.set('installSeen', true); });
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function deviceKind() {
+  const ua = navigator.userAgent;
+  if (/FBAN|FBAV|FB_IAB|Instagram|Messenger|WhatsApp|Line\/|Snapchat|TikTok|wv\)/i.test(ua)) return 'inapp';
+  if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  return 'desktop';
+}
+const ICON = {
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 11v9h14v-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  dots: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
+};
+function installGuide() {
+  const kind = deviceKind(), tabs = ['ios', 'android', 'desktop'];
+  const steps = k => ({
+    ios: [t('iosStep1', { icon: ICON.share }), t('iosStep2', { icon: ICON.plus }), t('iosStep3')],
+    android: [t('andStep1', { icon: ICON.dots }), t('andStep2'), t('andStep3')],
+    desktop: [t('deskStep1'), t('deskStep2')]
+  })[k].map(s => `<li><span>${s}</span></li>`).join('');
+  openDialog(t('installTitle'), `
+    <div class="install">
+      <img src="icons/icon-192.png" alt="" width="72" height="72">
+      <p>${t('installIntro')}</p>
+      ${kind === 'inapp' ? `<p class="warn">${t('inAppNote', { icon: ICON.dots })}</p>` : ''}
+      <button type="button" id="installNow" class="btn"${installEvt ? '' : ' hidden'}>${t('installNow')}</button>
+      <div class="segs" role="tablist">${tabs.map(k => `<button type="button" role="tab" data-k="${k}" aria-selected="${k === (kind === 'inapp' ? 'ios' : kind)}">${t('dev_' + k)}</button>`).join('')}</div>
+      ${tabs.map(k => `<ol class="steps" data-k="${k}"${k === (kind === 'inapp' ? 'ios' : kind) ? '' : ' hidden'}>${steps(k)}</ol>`).join('')}
+      <p class="note">${t('installAfter')}</p>
+      <label class="check"><input type="checkbox" id="installHide"${store.get('installSeen') ? ' checked' : ''}> ${t('installHide')}</label>
+    </div>`, () => { store.set('installSeen', $('#installHide').checked || null); return true; }, t('gotIt'));
+  $('#dlgCancel').textContent = t('later');
+  $('#dlgCancel').addEventListener('click', () => store.set('installSeen', $('#installHide')?.checked || null), { once: true });
+  $('#dlgBody .segs').addEventListener('click', e => {
+    const b = e.target.closest('[data-k]'); if (!b) return;
+    document.querySelectorAll('#dlgBody .segs button').forEach(x => x.setAttribute('aria-selected', x === b));
+    document.querySelectorAll('#dlgBody .steps').forEach(x => x.hidden = x.dataset.k !== b.dataset.k);
+  });
+  $('#installNow').addEventListener('click', async () => {
+    if (!installEvt) return;
+    installEvt.prompt(); const { outcome } = await installEvt.userChoice; installEvt = null;
+    if (outcome === 'accepted') { store.set('installSeen', true); $('#dlg').close(); toast(t('installedToast')); }
+  });
+}
+// right after signing in on a phone or tablet, once per device, unless it already runs as the app
+function maybeInstallGuide() {
+  if (installed() || store.get('installSeen') || !matchMedia('(pointer: coarse)').matches) return;
+  setTimeout(installGuide, 400);
+}
 $('#dlg').addEventListener('close', () => { S.photo = null; dlgSubmit = null; $('#dlg').classList.remove('side'); });
 
 const opts = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
@@ -793,7 +847,7 @@ function viewFamily() {
   const occ = occasionsAll();
   const sel = new Set(platforms());
   return `
-  <div class="listHead"><div><h2>${t('family')}</h2><p class="note">${t('familyNote')}</p></div></div>
+  <div class="listHead"><div><h2>${t('family')}</h2><p class="note">${t('familyNote')}</p></div>${installed() ? '' : `<button type="button" class="btn ghost" data-act="installGuide">📱 ${t('installLink')}</button>`}</div>
   <div class="panels">
     <section class="box">
       <div class="boxHead"><h3>${t('occasions')}</h3><button type="button" class="btn small" data-act="addOcc">${t('addOccasion')}</button></div>
@@ -1101,6 +1155,7 @@ $('#view').addEventListener('click', e => {
     case 'unchip': return act('contribute', { p_id: id, p_amount: null });
     case 'given': return confirmTwice(b, t('sureGiven'), () => act('mark_given', { p_id: id, p_date: isoD(new Date()) }, t('givenToast')));
     case 'assign': return act('assign', { p_id: id, p_recipient: b.dataset.p }, t('assigned', { name: nameOf(b.dataset.p) }));
+    case 'installGuide': return installGuide();
     case 'profile': return profileDialog(id);
     case 'addInterest': profileDialog(id); $('#pInts').scrollIntoView({ block: 'center' }); return $('#pNew').focus({ preventScroll: true });
     case 'dropInterest': return P(id) && dropInterest(P(id), b.dataset.v);
@@ -1223,7 +1278,7 @@ $('#joinNew').addEventListener('submit', e => {
 });
 $('#pinForm').addEventListener('submit', async e => {
   e.preventDefault();
-  try { await api.join(joinCode, joinWho.id, joinWho.name, $('#pinIn').value); $('#pinIn').value = ''; S.view = null; await reload(); }
+  try { await api.join(joinCode, joinWho.id, joinWho.name, $('#pinIn').value); $('#pinIn').value = ''; S.view = null; await reload(); maybeInstallGuide(); }
   catch (err) { $('#pinIn').value = ''; joinError(err); }
 });
 $('#joinOut').addEventListener('click', () => { $('#pinForm').hidden ? joinStep('code') : joinStep('name'); });

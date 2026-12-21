@@ -262,3 +262,16 @@ button,a,select,label{-webkit-tap-highlight-color:transparent;touch-action:manip
   dialog form{padding:max(20px,env(safe-area-inset-top)) 18px calc(20px + env(safe-area-inset-bottom))}
   #dlg.side{border-radius:0}
 }
+
+/* install guide */
+.install{display:flex;flex-direction:column;gap:12px}
+.install>img{border-radius:18px;align-self:center;box-shadow:0 6px 18px rgb(0 0 0/.25)}
+.install>p{margin:0}
+.install .warn{background:var(--soft);border-left:4px solid var(--band);padding:10px 12px;border-radius:10px}
+.install svg{width:1.25em;height:1.25em;vertical-align:-.25em;fill:currentColor;display:inline-block}
+.segs{display:flex;gap:4px;background:var(--soft);border-radius:999px;padding:4px}
+.segs button{flex:1;border:0;background:none;color:inherit;font:700 14px Nunito,sans-serif;padding:8px 6px;min-height:40px;border-radius:999px;cursor:pointer}
+.segs button[aria-selected=true]{background:var(--band);color:#fff}
+.steps{margin:0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:10px}
+.steps li{counter-increment:s;display:flex;gap:12px;align-items:flex-start;background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px 14px}
+.steps li::before{content:counter(s);flex:none;width:30px;height:30px;border-radius:50%;background:var(--band);color:#fff;font:700 16px/30px Fredoka,sans-serif;text-align:center}
