@@ -147,6 +147,10 @@ alter table public.wl_items add column if not exists with_ids uuid[] not null de
 alter table public.wl_items add column if not exists given_by_ids uuid[];
 -- an idea for someone else that only its author sees (a note to self)
 alter table public.wl_items add column if not exists only_me boolean not null default false;
+-- sizes and preferences (version 10): a few known fields, each short text
+alter table public.wl_people add column if not exists prefs jsonb not null default '{}';
+alter table public.wl_people add column if not exists prefs_updated date;
+alter table public.wl_people add column if not exists prefs_snooze date;
 update public.wl_items set given_by_ids = array[given_by_id] where given_by_ids is null and given_by_id is not null;
 
 -- bug reports and ideas for the site, read by the admins of the first group
@@ -407,6 +411,7 @@ begin
     'people', coalesce((select jsonb_agg(jsonb_build_object(
         'id', p.id, 'name', p.name, 'linked', p.joined, 'birthday', p.birthday, 'city', p.city,
         'age_group', p.age_group, 'interests', p.interests, 'sizes', p.sizes, 'dislikes', p.dislikes, 'budget', p.budget, 'owned_ideas', p.owned_ideas,
+        'prefs', p.prefs, 'prefs_updated', p.prefs_updated, 'prefs_snooze', case when p.id = me then p.prefs_snooze end,
         'list_shown', wl_sees_list(me, p.id))
         order by lower(p.name)) from wl_people p where p.id in (select wl_circle(me))), '[]'::jsonb),
     'occasions', coalesce((select jsonb_agg(to_jsonb(o) order by o.date) from wl_occasions o
@@ -481,6 +486,28 @@ begin
     age_group = nullif(p_age_group, ''), interests = coalesce(p_interests, '{}'),
     sizes = nullif(btrim(p_sizes), ''), dislikes = nullif(btrim(p_dislikes), ''), budget = p_budget
   where p.id = p_person;
+end $$;
+
+-- sizes and preferences: only the known fields are kept, trimmed and short
+create or replace function public.wl_save_prefs(p_person uuid, p_prefs jsonb, p_sizes text, p_dislikes text)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform wl_viewer();
+  if not wl_can_manage(p_person) then raise exception 'not_allowed'; end if;
+  update wl_people p set
+    prefs = coalesce((select jsonb_object_agg(e.key, left(btrim(e.value), case when e.key in ('loves', 'diet') then 200 else 40 end))
+      from jsonb_each_text(case when jsonb_typeof(p_prefs) = 'object' then p_prefs else '{}' end) e
+      where e.key in ('top', 'bottom', 'shoes', 'dress', 'ring', 'hat', 'kids', 'colours', 'loves', 'diet') and btrim(e.value) <> ''), '{}'),
+    sizes = left(nullif(btrim(p_sizes), ''), 200), dislikes = left(nullif(btrim(p_dislikes), ''), 300),
+    prefs_updated = current_date, prefs_snooze = null
+  where p.id = p_person;
+end $$;
+
+-- "remind me later" for your own sizes and preferences
+create or replace function public.wl_prefs_later(p_days int)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  update wl_people p set prefs_snooze = current_date + greatest(1, least(coalesce(p_days, 7), 400)) where p.id = wl_viewer();
 end $$;
 
 -- any member can say a person already owns a suggested idea, or undo it
@@ -1048,6 +1075,8 @@ grant execute on function
   public.wl_add_history(uuid, text, date, uuid, text, uuid[]),
   public.wl_claim_with(uuid, uuid[]),
   public.wl_set_vis(uuid, text),
+  public.wl_save_prefs(uuid, jsonb, text, text),
+  public.wl_prefs_later(int),
   public.wl_set_givers(uuid, uuid[]),
   public.wl_save_series(uuid, uuid, text, text, text, numeric, text, int, boolean, int[], int[], text),
   public.wl_set_volume(uuid, int, text),
