@@ -5,6 +5,7 @@ import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
 import { lookupSeries } from './lookup.js';
 import { parseNotes } from './quickadd.js';
 import { initFun, confetti, drawSparkles, greet } from './fun.js';
+import { openKids } from './kids.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
 const C = window.WISHLIST_CONFIG || {};
@@ -276,7 +277,7 @@ function renderTabs() {
 
 function render() {
   if (!P(S.view) && !SPECIAL.includes(S.view)) S.view = S.me;
-  if (!S.greeted && P(S.me)) { S.greeted = true; greet(P(S.me)); }
+  if (!S.greeted && P(S.me)) { S.greeted = true; greet(P(S.me)); setTimeout(maybePrefsPrompt, 900); }
   store.set('view', S.view);
   renderHeader();
   renderTabs();
@@ -406,6 +407,72 @@ async function setVisibleMany(list, v) {
   if (bad) fail(bad.reason); else toast(t(v === 'all' ? 'nowVisible' : v === 'givers' ? 'nowGivers' : 'nowPrivate', { n: list.length }));
 }
 
+/* ---------------- sizes and preferences ---------------- */
+// [field, emoji, who it is for: a adults, k children, '' everyone]
+const PREFS = [['top', '👕', 'a'], ['bottom', '👖', 'a'], ['dress', '👔', 'a'], ['kids', '📏', 'k'], ['shoes', '👟', ''], ['ring', '💍', 'a'], ['hat', '🧢', ''],
+  ['colours', '🎨', ''], ['loves', '❤️', ''], ['diet', '🥜', '']];
+const isChild = p => p.age_group === 'kid' || p.age_group === 'baby';
+const prefFields = p => PREFS.filter(([, , w]) => !w || (w === 'k') === isChild(p) || (w === 'a' && !p.age_group));
+const prefsEmpty = p => !Object.keys(p.prefs || {}).length && !p.sizes && !p.dislikes;
+const daysSince = d => d ? Math.floor((Date.now() - parseD(d).getTime()) / 864e5) : Infinity;
+// children grow: their sizes are worth checking twice as often
+const prefsStale = p => !prefsEmpty(p) && daysSince(p.prefs_updated) > (isChild(p) ? 150 : 270);
+function prefsCard(p) {
+  const pr = p.prefs || {}, can = canManage(p.id);
+  const rows = [...PREFS.filter(([k]) => pr[k]).map(([k, e]) => [e, t('pf_' + k), pr[k]]),
+    ...(p.sizes ? [['📝', t('pf_other'), p.sizes]] : []), ...(p.dislikes ? [['🚫', t('dislikes'), p.dislikes]] : [])];
+  if (!rows.length && !can) return '';
+  return `<section class="box prefs"><div class="boxHead"><h3>📐 ${t('prefsTitle')}</h3>
+    ${can ? `<button type="button" class="btn ghost small" data-act="prefs" data-id="${esc(p.id)}">${t(rows.length ? 'edit' : 'prefsAdd')}</button>` : ''}</div>
+    ${rows.length ? `<dl class="pGrid">${rows.map(([e, l, v]) => `<div><dt>${e} ${esc(l)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      <p class="note">${p.prefs_updated ? t('prefsUpdated', { date: esc(parseD(p.prefs_updated).toLocaleDateString(locale(), { month: 'long', year: 'numeric' })) }) : ''}
+      ${can && prefsStale(p) ? ` <b class="warn inline">${t(isChild(p) ? 'prefsStaleKid' : 'prefsStale')}</b>` : ''}</p>`
+    : `<p class="note">${t(p.id === S.me ? 'prefsEmptyMine' : 'prefsEmptyOther', { name: esc(p.name) })}</p>`}</section>`;
+}
+// mode: null (edit), 'first' (first sign-in) or 'stale' (time to check)
+function prefsDialog(p, mode = null) {
+  const pr = p.prefs || {}, me = p.id === S.me;
+  const field = ([k, e]) => `<label>${e} ${t('pf_' + k)} <input name="pf" data-k="${k}" maxlength="${['loves', 'diet'].includes(k) ? 200 : 40}" value="${esc(pr[k] || '')}"
+    placeholder="${t('pfPh_' + k)}"${['top', 'bottom', 'shoes'].includes(k) ? ` list="dl_${k}"` : ''} autocomplete="off"></label>`;
+  openDialog(mode === 'first' ? t('prefsFirstTitle', { name: esc(p.name) }) : mode === 'stale' ? t('prefsStaleTitle') : t('prefsTitleOf', { name: p.name }), `
+    ${mode ? `<p class="lead">${t(mode === 'first' ? 'prefsFirstLead' : 'prefsStaleLead')}</p>` : `<p class="note">${t('prefsLead')}</p>`}
+    <div class="two pfFields">${prefFields(p).map(field).join('')}</div>
+    <label>📝 ${t('pf_other')} <input id="pfOther" maxlength="200" value="${esc(p.sizes || '')}" placeholder="${t('sizesPh')}"></label>
+    <label>🚫 ${t('dislikes')} <input id="pfNo" maxlength="300" value="${esc(p.dislikes || '')}" placeholder="${t('dislikesPh')}"></label>
+    <datalist id="dl_top">${['XS', 'S', 'M', 'L', 'XL', 'XXL'].map(x => `<option value="${x}">`).join('')}</datalist>
+    <datalist id="dl_bottom">${['34', '36', '38', '40', '42', '44', 'W30 L32', 'W32 L32', 'W34 L32'].map(x => `<option value="${x}">`).join('')}</datalist>
+    <datalist id="dl_shoes">${Array.from({ length: 24 }, (_, i) => `<option value="${24 + i}">`).join('')}</datalist>
+    ${mode && me ? `<p class="note"><button type="button" class="link" id="pfNever">${t('prefsNever')}</button></p>` : ''}`,
+  async () => {
+    const prefs = Object.fromEntries([...document.querySelectorAll('input[name="pf"]')].map(x => [x.dataset.k, x.value.trim()]).filter(([, v]) => v));
+    // fields this person does not use (a child's grown-up sizes) are kept as they were
+    for (const [k] of PREFS) if (!(k in prefs) && !document.querySelector(`input[name="pf"][data-k="${k}"]`) && pr[k]) prefs[k] = pr[k];
+    done = true;
+    return (await act('save_prefs', { p_person: p.id, p_prefs: prefs, p_sizes: $('#pfOther').value, p_dislikes: $('#pfNo').value }, mode === 'stale' ? t('prefsThanksCheck') : t('prefsThanks'))) !== false;
+  }, mode === 'stale' ? t('prefsStillRight') : t('save'));
+  let done = false;
+  if (!mode || !me) return;
+  // closing without saving means "remind me later" (a week); "don't ask" waits about a year
+  $('#dlgCancel').textContent = t('later');
+  const ours = dlgSubmit;
+  const later = days => { if (done || dlgSubmit !== ours) return; done = true; api.call('prefs_later', { p_days: days }).then(reload).catch(e => console.warn(e)); };
+  $('#pfNever').addEventListener('click', () => { later(365); $('#dlg').close(); });
+  $('#dlgCancel').addEventListener('click', () => later(7), { once: true });
+  $('#dlg').addEventListener('cancel', () => later(7), { once: true });     // Esc key
+  $('#dlg').addEventListener('close', () => later(7), { once: true });
+}
+// after sign-in: ask once for your sizes, then remind when they get old
+function maybePrefsPrompt() {
+  const p = P(S.me);
+  if (!p || S.prefsAsked) return;
+  if (p.prefs_snooze && p.prefs_snooze > isoD(new Date())) return;
+  const mode = prefsEmpty(p) ? 'first' : prefsStale(p) ? 'stale' : null;
+  if (!mode) return;
+  if ($('#dlg').open || document.documentElement.classList.contains('kidsOn')) { $('#dlg').addEventListener('close', () => setTimeout(maybePrefsPrompt, 400), { once: true }); return; }
+  S.prefsAsked = true;
+  prefsDialog(p, mode);
+}
+
 /* ---------------- person view ---------------- */
 function profileChips(p) {
   const l = getLang();
@@ -415,8 +482,6 @@ function profileChips(p) {
     p.birthday && `<span class="chip">${t('bornOn', { date: esc(parseD(p.birthday).toLocaleDateString(locale(), { day: 'numeric', month: 'long' })) })}</span>`,
     ...p.interests.map(x => `<span class="chip int">${esc(tagLabel(x, l))}${canManage(p.id) ? `<button type="button" class="x" data-act="dropInterest" data-id="${esc(p.id)}" data-v="${esc(x)}" aria-label="${esc(t('remove') + ' ' + tagLabel(x, l))}">×</button>` : ''}</span>`),
     canManage(p.id) && `<button type="button" class="chip add" data-act="addInterest" data-id="${esc(p.id)}">+ ${t('addInterest')}</button>`,
-    p.sizes && `<span class="chip">${t('sizes')}: ${esc(p.sizes)}</span>`,
-    p.dislikes && `<span class="chip no">${t('notFor')}: ${esc(p.dislikes)}</span>`,
     p.budget != null && `<span class="chip">${t('budgetAbout', { b: money(p.budget) })}</span>`
   ].filter(Boolean);
   return (chips.some(c => c.startsWith('<span')) ? '' : `<span class="note">${t('emptyProfile')}</span>`) + chips.join('');
@@ -435,9 +500,11 @@ function viewPerson(pid) {
     </div>
     <div class="row"><button type="button" class="btn" data-act="add" data-for="${esc(pid)}">${t('addIdea')}</button>
       <button type="button" class="btn ghost" data-act="addSeries" data-for="${esc(pid)}">${t('addSeries')}</button>
-      <button type="button" class="btn ghost" data-act="quick" data-for="${esc(pid)}">⚡ ${t('quickAdd')}</button></div>
+      <button type="button" class="btn ghost" data-act="quick" data-for="${esc(pid)}">⚡ ${t('quickAdd')}</button>
+      ${isChild(p) && (canManage(pid) || mine) ? `<button type="button" class="btn kidsBtn" data-act="kids" data-id="${esc(pid)}">🧸 ${t('kidsMode')}</button>` : ''}</div>
   </div>
   <div class="profile">${profileChips(p)}${canManage(pid) ? `<button type="button" class="link" data-act="profile" data-id="${esc(pid)}">${t('editProfile')}</button>` : ''}</div>
+  ${prefsCard(p)}
   ${!mine && p.list_shown === false ? `<p class="warn">${t('listHidden', { name: esc(p.name) })}</p>` : ''}
   ${viewSeries(pid)}
   <div class="tools">
@@ -1224,11 +1291,10 @@ function profileDialog(pid) {
     <fieldset id="pInts"><legend>${t('interestsLabel')}</legend><p class="note">${t('interestsHint')}</p>${tagToggles('ptag', p.interests)}
       <div class="inline"><input id="pNew" maxlength="40" list="pKnown" placeholder="${t('interestPh')}" aria-label="${t('addInterest')}" autocomplete="off"><button type="button" id="pAdd" class="btn ghost small">${t('add')}</button></div>
       <datalist id="pKnown">${[...new Set(S.people.flatMap(x => x.interests).filter(x => !TAGS[x]))].map(x => `<option value="${esc(x)}">`).join('')}</datalist></fieldset>
-    <label>${t('sizes')} <input id="pSizes" maxlength="200" value="${esc(p.sizes || '')}" placeholder="${t('sizesPh')}"></label>
-    <label>${t('dislikes')} <input id="pDislikes" maxlength="300" value="${esc(p.dislikes || '')}" placeholder="${t('dislikesPh')}"></label>`,
+    <p class="note">${t('sizesMoved')}</p>`,
   async () => { addOwn(); return (await act('save_profile', {
     p_person: pid, p_name: $('#pName').value, p_birthday: $('#pBday').value || null, p_city: $('#pCity').value,
-    p_age_group: $('#pAge').value, p_interests: checked('ptag'), p_sizes: $('#pSizes').value, p_dislikes: $('#pDislikes').value,
+    p_age_group: $('#pAge').value, p_interests: checked('ptag'), p_sizes: p.sizes, p_dislikes: p.dislikes,
     p_budget: num($('#pBudget').value)
   }, t('saved'))) !== false; });
   // "vélo, Japon": ticks the built-in one when it exists, else adds a new one, already ticked
@@ -1344,6 +1410,8 @@ $('#view').addEventListener('click', e => {
     case 'volGiven': return confirmTwice(b, t('sureGiven'), () => act('volume_given', { p_id: id, p_volume: vol, p_date: isoD(new Date()) }, t('givenToast')));
     case 'del': return confirmTwice(b, t('sure'), () => act('delete_item', { p_id: id }, t('removedToast')));
     case 'claim': return act('claim', { p_id: id, p_claim: true }, t('claimed'));
+    case 'prefs': return prefsDialog(P(id));
+    case 'kids': return openKids(P(id), { t, lang: getLang, me: () => S.me, items: () => S.items, act: (n, a) => act(n, a), confetti, store, onClose: render });
     case 'claimWith': return claimWithDialog(S.items.find(x => x.id === id));
     case 'setGivers': return giversDialog(S.items.find(x => x.id === id));
     case 'vis': {

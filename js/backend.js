@@ -284,6 +284,16 @@ function demo() {
       const p = d.people.find(x => x.id === p_person); if (!p) return;
       p.owned_ideas = [...(p.owned_ideas || []).filter(x => x !== p_idea), ...(p_owned ? [p_idea] : [])];
     },
+    save_prefs(d, me, { p_person, p_prefs, p_sizes, p_dislikes }) {
+      if (!canManage(d, p_person) || !inCircle(d, me, p_person)) fail('not_allowed');
+      const keys = ['top', 'bottom', 'shoes', 'dress', 'ring', 'hat', 'kids', 'colours', 'loves', 'diet'];
+      Object.assign(d.people.find(p => p.id === p_person), { prefs: Object.fromEntries(Object.entries(p_prefs || {}).filter(([k, v]) => keys.includes(k) && trim(v)).map(([k, v]) => [k, trim(v)])),
+        sizes: trim(p_sizes), dislikes: trim(p_dislikes), prefs_updated: today(), prefs_snooze: null });
+    },
+    prefs_later(d, me, { p_days }) {
+      const dt = new Date(); dt.setDate(dt.getDate() + Math.max(1, Math.min(p_days || 7, 400)));
+      d.people.find(p => p.id === me).prefs_snooze = dt.toISOString().slice(0, 10);
+    },
     save_profile(d, me, a) {
       if (!canManage(d, a.p_person) || !inCircle(d, me, a.p_person)) fail('not_allowed');
       Object.assign(d.people.find(p => p.id === a.p_person), {
