@@ -297,3 +297,46 @@ button,a,select,label{-webkit-tap-highlight-color:transparent;touch-action:manip
 .vlist .vrow span{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;border-radius:14px;padding:10px 14px}
 .vlist .vrow small{font-weight:400;opacity:.8}
 .vlist .vrow input:disabled+span{opacity:.45}
+
+/* ---------- funky themes ---------- */
+#particles i.spark{border-radius:0;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);animation-name:fall,twinkle}
+@keyframes twinkle{50%{opacity:.25}}
+html[data-season=disco] .band{background:linear-gradient(120deg,var(--band),var(--band2),#2a0f4a,var(--band));background-size:300% 300%;animation:discoBand 8s ease infinite}
+@keyframes discoBand{50%{background-position:100% 50%}}
+html[data-season=space] .band{background:radial-gradient(circle at 80% 20%,#4b2fa8,transparent 55%),linear-gradient(160deg,#1b1450,#0b0a2a)}
+html[data-season=ocean] .band{background:linear-gradient(180deg,#0aa39a,#0a6f9e 70%,#08547a)}
+html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--band) 0 26px,#ff6fae 26px 52px)}
+
+/* ---------- glitter mode ---------- */
+.glitterBtn{display:inline-flex;align-items:center;gap:6px}
+.glitterBtn[aria-pressed=true]{background:linear-gradient(110deg,var(--accent),#fff,var(--accent));background-size:200%;color:var(--accent-ink);border-color:#fff;animation:sheen 2.4s linear infinite}
+@keyframes sheen{to{background-position:-200% 0}}
+#glitter{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+#glitter i{position:absolute;width:var(--s);height:var(--s);clip-path:polygon(50% 0,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0 50%,40% 40%);animation:sparkle ease-in-out infinite;filter:drop-shadow(0 0 3px #fff)}
+@keyframes sparkle{0%,100%{transform:scale(0) rotate(0)}50%{transform:scale(1) rotate(90deg)}}
+.glitter .band::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:.35;mix-blend-mode:screen;
+  background-image:radial-gradient(circle,#fff 1px,transparent 1.6px),radial-gradient(circle,var(--accent) 1px,transparent 1.8px);
+  background-size:23px 23px,37px 37px;background-position:0 0,11px 17px;animation:glint 6s linear infinite}
+@keyframes glint{to{background-position:23px 46px,-26px 54px}}
+.glitter h1{background:linear-gradient(110deg,#fff 35%,var(--accent) 48%,#fff 52%,#fff 65%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none;filter:drop-shadow(0 2px 0 rgba(0,0,0,.18));animation:sheen 3.5s linear infinite}
+.glitter .btn:not(.ghost){background-image:linear-gradient(110deg,transparent 35%,rgba(255,255,255,.45) 50%,transparent 65%);background-size:250% 100%;animation:sheen 3s linear infinite}
+.glitter .card{box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent),0 6px 20px color-mix(in srgb,var(--accent) 18%,transparent)}
+.glitter .count{box-shadow:0 0 8px var(--accent)}
+.trail{position:fixed;z-index:30;pointer-events:none;transform:translate(-50%,-50%);animation:trail .9s ease-out forwards;text-shadow:0 0 6px currentColor;line-height:1}
+@keyframes trail{to{transform:translate(calc(-50% + var(--dx)),calc(-50% + 30px)) scale(.2) rotate(120deg);opacity:0}}
+
+/* ---------- confetti and surprises ---------- */
+.confetti{position:fixed;inset:0;z-index:40;pointer-events:none;overflow:hidden}
+.confetti i{position:absolute;animation:confetti cubic-bezier(.2,.6,.4,1) forwards}
+.confetti.snow i{color:#fff;text-shadow:0 0 4px rgba(0,40,90,.5);animation-timing-function:linear}
+@keyframes confetti{to{transform:translate(var(--dx),105vh) rotate(var(--rot));opacity:.9}}
+.top{pointer-events:none}.top>*{pointer-events:auto}
+#scene{pointer-events:auto}
+#scene.boing svg{animation:boing .8s cubic-bezier(.3,1.6,.5,1)}
+@keyframes boing{30%{transform:translateY(-14%) scale(1.04,.96)}60%{transform:translateY(0) scale(.96,1.05)}}
+.card.shake{animation:shake .5s ease-in-out 2}
+@keyframes shake{20%{transform:rotate(-3deg)}40%{transform:rotate(3deg) translateY(-3px)}60%{transform:rotate(-2deg)}80%{transform:rotate(2deg)}}
+.party .card{animation:partyHue 1.2s linear infinite}
+@keyframes partyHue{50%{filter:hue-rotate(40deg) saturate(1.3)}}
+@media (prefers-reduced-motion:reduce){#glitter i,.glitter h1,.glitter .btn,.glitterBtn[aria-pressed=true],.glitter .band::after,html[data-season] .band{animation:none!important}#glitter i{transform:scale(.7)}}
+@media (max-width:640px){.glitterBtn .lbl{display:none}}

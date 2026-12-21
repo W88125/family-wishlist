@@ -4,6 +4,7 @@ import { THEMES, seasonFor, applyTheme, mascot } from './themes.js';
 import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
 import { lookupSeries } from './lookup.js';
 import { parseNotes } from './quickadd.js';
+import { initFun, confetti, drawSparkles, greet } from './fun.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
 const C = window.WISHLIST_CONFIG || {};
@@ -275,6 +276,7 @@ function renderTabs() {
 
 function render() {
   if (!P(S.view) && !SPECIAL.includes(S.view)) S.view = S.me;
+  if (!S.greeted && P(S.me)) { S.greeted = true; greet(P(S.me)); }
   store.set('view', S.view);
   renderHeader();
   renderTabs();
@@ -1368,7 +1370,7 @@ $('#view').addEventListener('click', e => {
     case 'unclaim': return act('claim', { p_id: id, p_claim: false });
     case 'chip': return it && chipDialog(it);
     case 'unchip': return act('contribute', { p_id: id, p_amount: null });
-    case 'given': return confirmTwice(b, t('sureGiven'), () => act('mark_given', { p_id: id, p_date: isoD(new Date()) }, t('givenToast')));
+    case 'given': return confirmTwice(b, t('sureGiven'), async () => { if ((await act('mark_given', { p_id: id, p_date: isoD(new Date()) }, t('givenToast'))) !== false) confetti(); });
     case 'assign': return act('assign', { p_id: id, p_recipient: b.dataset.p }, t('assigned', { name: nameOf(b.dataset.p) }));
     case 'installGuide': return installGuide();
     case 'profile': return profileDialog(id);
@@ -1438,7 +1440,7 @@ $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-view]'); if (!b) return;
   S.view = b.dataset.view; S.recOffset = 0; render(); window.scrollTo({ top: 0 });
 });
-function setTheme(v) { store.set('theme', v === 'auto' ? null : v); applyTheme(season()); render(); }
+function setTheme(v) { store.set('theme', v === 'auto' ? null : v); applyTheme(season()); drawSparkles(); render(); }
 $('#seasonSel').addEventListener('change', e => setTheme(e.target.value));
 $('#langBtn').addEventListener('click', () => {
   const l = getLang() === 'fr' ? 'en' : 'fr';
@@ -1541,6 +1543,7 @@ setInterval(refresh, 45000);
   setLang(saved || (/^fr/i.test(navigator.language || '') ? 'fr' : 'en'));
   applyStatic();
   applyTheme(season());
+  initFun({ toast, t, store, season, applyTheme });
   $('#demo').hidden = api.kind !== 'demo';
   start();
 }
