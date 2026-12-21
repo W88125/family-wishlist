@@ -7,6 +7,7 @@ import { parseNotes } from './quickadd.js';
 import { initFun, confetti, drawSparkles, greet } from './fun.js';
 import { openKids } from './kids.js';
 import { rankIdeas, SET_ASIDE } from './recs.js';
+import { initUpdates } from './update.js';
 import { PLATFORMS, platform, searchLinks, mapsLink } from './platforms.js';
 
 const C = window.WISHLIST_CONFIG || {};
@@ -1507,6 +1508,14 @@ $('#view').addEventListener('keydown', e => {
 
 $('#tabs').addEventListener('scroll', e => e.currentTarget.classList.toggle('more', e.currentTarget.scrollLeft + e.currentTarget.clientWidth < e.currentTarget.scrollWidth - 4), { passive: true });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+// a new version published while the app stays open: offer to reload (never in the middle of filling a form)
+const updates = initUpdates({ onUpdate: () => { $('#updateBar').hidden = false; } });
+window.__checkUpdate = () => updates.check(true);
+$('#updNow').addEventListener('click', () => {
+  if ($('#dlg').open && !confirm(t('updLoseForm'))) return;
+  location.reload();
+});
+$('#updLater').addEventListener('click', () => { $('#updateBar').hidden = true; });
 $('#tabs').addEventListener('click', e => {
   const b = e.target.closest('[data-view]'); if (!b) return;
   S.view = b.dataset.view; S.recOffset = 0; render(); window.scrollTo({ top: 0 });

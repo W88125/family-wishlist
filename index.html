@@ -87,6 +87,11 @@
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="updateBar" class="updateBar" role="status" aria-live="polite" hidden>
+  <span data-i18n="updReady">A new version of the wishlist is ready.</span>
+  <button type="button" id="updNow" class="btn small" data-i18n="updNow">Update</button>
+  <button type="button" id="updLater" class="link" data-i18n="updLater">Later</button>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
