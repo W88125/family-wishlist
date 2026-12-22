@@ -441,3 +441,6 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .moreIn .where summary{min-height:26px}
 @media (prefers-reduced-motion:reduce){.more>summary::after{transition:none}}
 .grid:has(.card.compact){align-items:start}
+
+.card.compact .author{margin:0;font-size:13px}
+.card.serie.compact .vbar{margin-top:2px}

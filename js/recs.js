@@ -95,6 +95,8 @@ export function rankIdeas(person, ctx) {
     if (typedHit.length) { s += 4; why.push(['rTyped', { what: typedHit[0] }]); }
     const lt = x.tags.map(t => listTags[t] || 0), lts = Math.min(4, lt.reduce((a, v) => a + v, 0));
     if (lts) { s += 1.2 * lts; why.push(['rTheirList', { tag: x.tags[lt.indexOf(Math.max(...lt))] }]); }
+    // a prize-winner: a safe, specific pick for someone who likes that kind of thing
+    if (x.award) { s += tick.length || lts ? .8 : .2; why.splice(Math.min(1, why.length), 0, ['rAward', { what: x.award, year: x.award.year }]); }
     const lv = [...loves].filter(w => hit(W, w));
     if (lv.length) { s += 2.5; why.push(['rLoves', { what: lv[0] }]); }
     // the family's own picks

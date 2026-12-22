@@ -1,3 +1,4 @@
+import { AWARDS } from './awards.js';
 // Interests (used in profiles, gift tags, matching and the idea bank).
 // kw: words that suggest the interest in a gift title, in English and French.
 export const TAGS = {
@@ -562,4 +563,10 @@ const BANK = RAW.map(([en, fr, tags, min, max, ages, seasons, size], i) => ({
   id: 'idea' + i, en, fr, tags: tags.split(' '), min, max, ages, seasons, size: size || null
 }));
 // ideas from shops carry a fixed price, a link to the product and the shop name
-export const IDEAS = [...BANK, ...SHOP_IDEAS];
+// award-winning books and board games (js/awards.js, from Wikidata): a real title, its prize and year
+const AWARD_IDEAS = AWARDS.map(a => ({
+  id: 'aw' + a.wd, en: a.en, fr: a.fr, tags: a.tags.split(' '), min: a.min, max: a.max, ages: a.ages, seasons: '', size: null,
+  kind: a.kind, by: a.by || null, award: { en: a.award[0], fr: a.award[1], year: a.year }
+}));
+const seen = new Set([...BANK, ...SHOP_IDEAS].map(x => x.en.toLowerCase()));
+export const IDEAS = [...BANK, ...SHOP_IDEAS, ...AWARD_IDEAS.filter(x => !seen.has(x.en.toLowerCase()) && seen.add(x.en.toLowerCase()))];

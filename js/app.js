@@ -664,7 +664,7 @@ function renderList() {
 function renderRecs() {
   const pid = S.view, l = getLang();
   const p = P(pid), pr = p.prefs || {};
-  const why = ([k, v]) => t(k, { ...v, tag: v.tag ? tagLabel(v.tag, l) : '', occ: esc(v.occ || ''), what: esc(v.what || '') });
+  const why = ([k, v]) => t(k, { ...v, what: k === 'rAward' ? v.what[l] : v.what, tag: v.tag ? tagLabel(v.tag, l) : '', occ: esc(v.occ || ''), what: esc(k === 'rAward' ? v.what[l] : v.what || '') });
   $('#recs').innerHTML = recommend(pid).map(({ x, why: reasons, fit, sizeKey }) => {
     const title = x[l], hits = x.tags.filter(tg => p.interests.includes(tg));
     const size = sizeKey && (pr[sizeKey] || (sizeKey === 'top' && pr.kids));
@@ -676,13 +676,15 @@ function renderRecs() {
       + (x.url ? `<p class="shopLink"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">🛍️ ${t('seeAtShop', { shop: esc(x.shop) })}</a></p>` : `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>`)
       + `<div class="links"><button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
           <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>`;
+    const bookKey = x.kind && x.kind !== 'game' ? `${x[l]} ${x.by || ''}`.trim() : '';
     return `<article class="card idea compact">
       <div class="ctop">
-        ${photoHtml(x.img, x.tags, null, '')}
+        ${photoHtml(x.img, x.tags, null, bookKey)}
         <div class="head">
           ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
           <h3>${esc(title)}</h3>
-          <div class="meta"><span class="price">${x.min === x.max ? esc(money(x.min)) : `${esc(money(x.min))} – ${esc(money(x.max))}`}</span>${x.shop ? `<span class="tag line shopTag">${esc(x.shop)}</span>` : ''}</div>
+          <div class="meta"><span class="price">${x.min === x.max ? esc(money(x.min)) : `${esc(money(x.min))} – ${esc(money(x.max))}`}</span>${x.shop ? `<span class="tag line shopTag">${esc(x.shop)}</span>` : ''}${x.award ? `<span class="tag line shopTag">🏆 ${esc(x.award[l])} ${x.award.year}</span>` : ''}</div>
+          ${x.by ? `<p class="note author">${t('byAuthor', { name: esc(x.by) })}</p>` : ''}
         </div>
       </div>
       <div class="body">
@@ -833,21 +835,27 @@ function seriesCard(s) {
   const links = missing.length && !s.archived ? searchLinks(`${s.title} ${t('volWord')} ${missing[0]}`, platforms(), P(s.person_id)?.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
   const edit = canEditSeries(s) ? `<button type="button" class="link" data-act="editSeries" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="delSeries" data-id="${id}">${t('remove')}</button>` : '';
   const flag = s.archived ? `<span class="tag gone">${t('removed')}</span>` : own === s.total ? `<span class="tag p1">${t(s.running ? 'upToDate' : 'complete')}</span>` : '';
-  return `<article class="card serie${s.archived ? ' gone' : ''}" data-series="${id}">
-    ${safeImg(s.image_url) ? `<img class="photo" src="${esc(s.image_url)}" alt="" loading="lazy">` : ''}
+  const more = [
+    missing.length && own + ord ? `<p class="note">${t('volMissing', { list: ranges(missing) })}</p>` : '',
+    s.notes ? `<p class="notes">${esc(s.notes)}</p>` : '',
+    `<details class="vols" data-ser="${id}"${S.openSer[s.id] ?? s.total <= 30 ? ' open' : ''}><summary>${t('volumes')}</summary>
+        ${s.archived ? '' : `<p class="note">${t(mine ? 'volHintMine' : 'volHintOther')}</p>`}<div class="volGrid">${chips}</div></details>`,
+    links.length ? `<details class="where"><summary>${t('whereVol', { n: missing[0] })}</summary><p>${links.map(l => `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : '',
+    edit ? `<div class="links">${edit}</div>` : ''].join('');
+  return `<article class="card serie compact${s.archived ? ' gone' : ''}" data-series="${id}">
+    <div class="ctop">
+      ${photoHtml(s.image_url, ['reading'], null, `${s.title} ${s.author || ''}`.trim())}
+      <div class="head">
+        <h3>${title}</h3>
+        ${s.author ? `<p class="note author">${t('byAuthor', { name: esc(s.author) })}</p>` : ''}
+        <div class="meta">${s.price != null ? `<span class="price">${t('perVol', { p: esc(money(s.price)) })}</span>` : ''}<span class="tag line">${t(s.running ? 'running' : 'finished')}</span>${flag}${s.notes ? `<span class="visMark" title="${esc(t('notes'))}">📝</span>` : ''}</div>
+      </div>
+    </div>
     <div class="body">
-      <h3>${title}</h3>
-      ${s.author ? `<p class="note author">${t('byAuthor', { name: esc(s.author) })}</p>` : ''}
-      <div class="meta">${s.price != null ? `<span class="price">${t('perVol', { p: esc(money(s.price)) })}</span>` : ''}<span class="tag line">${t(s.running ? 'running' : 'finished')}</span>${flag}</div>
       <div class="vbar" role="img" aria-label="${esc(sum)}"><span class="owned" style="width:${pct(own)}%"></span><span class="ordered" style="width:${pct(ord)}%"></span><span class="gift" style="width:${pct(gift)}%"></span></div>
       <p class="vsum">${sum}</p>
-      ${missing.length && own + ord ? `<p class="note">${t('volMissing', { list: ranges(missing) })}</p>` : ''}
-      ${s.notes ? `<p class="notes">${esc(s.notes)}</p>` : ''}
-      <details class="vols" data-ser="${id}"${S.openSer[s.id] ?? s.total <= 30 ? ' open' : ''}><summary>${t('volumes')}</summary>
-        ${s.archived ? '' : `<p class="note">${t(mine ? 'volHintMine' : 'volHintOther')}</p>`}<div class="volGrid">${chips}</div></details>
       ${gifts ? `<ul class="volGifts">${gifts}</ul>` : ''}
-      ${links.length ? `<details class="where"><summary>${t('whereVol', { n: missing[0] })}</summary><p>${links.map(l => `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : ''}
-      ${edit ? `<div class="foot">${edit}</div>` : ''}
+      ${moreBox('r' + s.id, more)}
     </div></article>`;
 }
 // own volumes change on screen at once; saving follows in order, so quick taps never overtake each other

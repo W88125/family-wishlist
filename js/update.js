@@ -2,7 +2,7 @@
 // (an installed phone app can sit in the background for days) and offers a one-tap update.
 // It only reads the site's own files; nothing about the family is sent anywhere.
 
-const FILES = ['index.html', 'style.css', ...['app', 'backend', 'fun', 'i18n', 'ideas', 'kids', 'lookup', 'platforms', 'quickadd', 'recs', 'themes', 'update'].map(f => `js/${f}.js`)];
+const FILES = ['index.html', 'style.css', ...['app', 'backend', 'fun', 'i18n', 'ideas', 'kids', 'lookup', 'platforms', 'quickadd', 'recs', 'themes', 'update', 'awards'].map(f => `js/${f}.js`)];
 const EVERY = 15 * 60e3;          // at most one check every 15 minutes
 let base = null, last = 0, shown = false;
 
