@@ -86,7 +86,7 @@ export function openKids(person, ctx) {
 }
 
 // the child's own wishes only: ones they can see, not given, never surprises
-const wishes = () => K.ctx.items().filter(i => i.recipient_id === K.person.id && i.visible && !i.given_at && !i.archived);
+const wishes = () => K.ctx.items().filter(i => (i.recipient_id === K.person.id || (i.also_for || []).includes(K.person.id)) && i.visible && !i.given_at && !i.archived);
 const name = x => (K.ctx.lang() === 'fr' ? x.fr : x.en);
 // a picture counts as picked only when the wish is exactly that picture (not "a red bike" for Bike)
 const has = x => wishes().find(i => [x.en, x.fr].some(n => fold(i.title) === fold(n)));

@@ -133,8 +133,8 @@ function demo() {
   const mine = (d, me) => d.groups.filter(g => g.members.some(m => m.id === me));
   const inCircle = (d, me, pid) => pid === me || mine(d, me).some(g => g.members.some(m => m.id === pid));
   const seesList = (d, me, pid, gs) => pid === me || mine(d, me).some(g => (!gs || gs.includes(g.id)) && g.members.some(m => m.id === pid && m.show_list));
-  const reaches = (d, me, i) => i.added_by_id === me || i.claimed_by_id === me || (i.with_ids || []).includes(me) || i.recipient_id === me || i.contributions.some(c => c.person_id === me)
-    || (i.recipient_id ? (!i.only_me || !!i.given_at) && seesList(d, me, i.recipient_id, i.groups) : mine(d, me).some(g => (!i.groups || i.groups.includes(g.id)) && g.members.some(m => m.id === i.added_by_id)));
+  const reaches = (d, me, i) => i.added_by_id === me || i.claimed_by_id === me || (i.with_ids || []).includes(me) || i.recipient_id === me || (i.also_for || []).includes(me) || i.contributions.some(c => c.person_id === me)
+    || (i.recipient_id ? (!i.only_me || !!i.given_at) && [i.recipient_id, ...(i.also_for || [])].some(x => seesList(d, me, x, i.groups)) : mine(d, me).some(g => (!i.groups || i.groups.includes(g.id)) && g.members.some(m => m.id === i.added_by_id)));
   const myGroups = (d, me, gs) => { if (!gs || !gs.length) return null; const v = gs.filter(id => mine(d, me).some(g => g.id === id)); if (!v.length) fail('not_allowed'); return v; };
   const adminOf = (d, me, gid) => { const g = d.groups.find(x => x.id === gid); if (!g || !g.members.some(m => m.id === me && m.admin)) fail('not_allowed'); return g; };
   const codeOk = (d, code, gid) => { const c = String(code || '').trim(); if (c.length < 6) fail('code_short'); if (d.groups.some(g => g.id !== gid && g.code.toLowerCase() === c.toLowerCase())) fail('code_taken'); return c; };
@@ -151,7 +151,7 @@ function demo() {
   function view(d, me) {
     const visible = d.items.filter(i => reaches(d, me, i) && (i.given_at || (
       (i.added_by_id === me || i.claimed_by_id === me || (i.with_ids || []).includes(me) || i.contributions.some(c => c.person_id === me) || shown(i)
-        || (i.recipient_id && i.recipient_id !== me && i.recipient_id !== i.added_by_id)) &&
+        || (i.recipient_id && i.recipient_id !== me && !(i.also_for || []).includes(me) && i.recipient_id !== i.added_by_id)) &&
       (!i.archived || i.claimed_by_id === me || (i.with_ids || []).includes(me) || i.contributions.some(c => c.person_id === me)))));
     return {
       me, config: d.config,
@@ -163,8 +163,8 @@ function demo() {
         .sort((a, b) => a.title.localeCompare(b.title)),
       occasions: d.occasions.filter(o => !o.person_id || inCircle(d, me, o.person_id)).sort((a, b) => a.date.localeCompare(b.date)),
       items: visible.map(i => {
-        const secret = i.recipient_id === me && !i.given_at;
-        return { ...i, visible: shown(i), claimed_by_id: secret ? null : i.claimed_by_id, purchased: secret ? false : i.purchased,
+        const secret = (i.recipient_id === me || (i.also_for || []).includes(me)) && !i.given_at;
+        return { ...i, also_for: [...(i.also_for || [])], visible: shown(i), claimed_by_id: secret ? null : i.claimed_by_id, purchased: secret ? false : i.purchased,
           with_ids: secret ? [] : [...(i.with_ids || [])], given_by_ids: i.given_at ? (i.given_by_ids || (i.given_by_id ? [i.given_by_id] : [])) : null,
           contributions: secret ? [] : i.contributions.map(c => ({ ...c })), given_by_id: i.given_at ? i.given_by_id : null };
       }).sort((a, b) => a.priority - b.priority || a.created_at.localeCompare(b.created_at))
@@ -309,6 +309,9 @@ function demo() {
       f.only_me = !!(a.p_only_me ?? old?.only_me) && !f.visible && !!f.recipient_id && f.recipient_id !== me;
       if (f.only_me && old && (old.claimed_by_id || old.contributions.length)) fail('not_allowed');
       if (f.recipient_id && !seesList(d, me, f.recipient_id)) fail('not_allowed');
+      if (a.p_also) f.also_for = f.recipient_id ? [...new Set(a.p_also)].filter(x => x && x !== f.recipient_id) : [];
+      else if (old) f.also_for = f.recipient_id ? (old.also_for || []).filter(x => x !== f.recipient_id) : [];
+      if ((f.also_for || []).some(x => !seesList(d, me, x)) || (f.also_for || []).length > 10) fail('not_allowed');
       if (a.p_groups) f.groups = myGroups(d, me, a.p_groups);
       if (!a.p_id) {
         const it = { id: uid(), added_by_id: me, claimed_by_id: null, purchased: false, archived: false, given_at: null, given_by_id: null,
@@ -346,7 +349,7 @@ function demo() {
       const it = d.items.find(i => i.id === p_id);
       if (p_claim) {
         if (it && !reaches(d, me, it)) fail('not_allowed');
-        if (!it || !it.recipient_id || it.recipient_id === me || it.claimed_by_id || it.archived || it.given_at || it.contributions.length) fail('already_claimed');
+        if (!it || !it.recipient_id || it.recipient_id === me || (it.also_for || []).includes(me) || it.claimed_by_id || it.archived || it.given_at || it.contributions.length) fail('already_claimed');
         it.claimed_by_id = me;
       } else if (it && (it.with_ids || []).includes(me) && !it.given_at) {
         it.with_ids = it.with_ids.filter(x => x !== me);
@@ -366,7 +369,7 @@ function demo() {
         if (it.archived && !it.contributions.length) d.items = d.items.filter(i => i !== it);
         return;
       }
-      if (!it.recipient_id || it.recipient_id === me || it.claimed_by_id || it.archived || it.given_at) fail('already_claimed');
+      if (!it.recipient_id || it.recipient_id === me || (it.also_for || []).includes(me) || it.claimed_by_id || it.archived || it.given_at) fail('already_claimed');
       const c = it.contributions.find(x => x.person_id === me);
       if (c) c.amount = p_amount; else it.contributions.push({ person_id: me, amount: p_amount });
     },
@@ -383,18 +386,19 @@ function demo() {
     claim_with(d, me, { p_id, p_with }) {
       const it = d.items.find(i => i.id === p_id);
       if (!it || it.given_at || it.archived || it.only_me || !(it.claimed_by_id === me || (it.with_ids || []).includes(me))) fail('not_allowed');
-      it.with_ids = [...new Set(p_with || [])].filter(x => x !== it.claimed_by_id && x !== it.recipient_id && inCircle(d, me, x) && seesList(d, x, it.recipient_id));
+      it.with_ids = [...new Set(p_with || [])].filter(x => x !== it.claimed_by_id && x !== it.recipient_id && !(it.also_for || []).includes(x) && inCircle(d, me, x) && seesList(d, x, it.recipient_id));
     },
     set_givers(d, me, { p_id, p_givers }) {
       const it = d.items.find(i => i.id === p_id);
       const g = it && (it.given_by_ids || [it.given_by_id]);
       if (!it || !it.given_at || !(it.added_by_id === me || g.includes(me))) fail('not_allowed');
-      const v = [...new Set(p_givers || [])].filter(x => x !== it.recipient_id && inCircle(d, me, x));
+      const v = [...new Set(p_givers || [])].filter(x => x !== it.recipient_id && !(it.also_for || []).includes(x) && inCircle(d, me, x));
       if (!v.length) fail('not_allowed');
       it.given_by_ids = v; it.given_by_id = v[0];
     },
     add_history(d, me, a) {
-      const it = { id: uid(), recipient_id: a.p_recipient, added_by_id: me, title: trim(a.p_title), url: null, image_url: null, price: null,
+      const it = { id: uid(), recipient_id: a.p_recipient, also_for: [...new Set(a.p_also || [])].filter(x => x !== a.p_recipient && inCircle(d, me, x)),
+        added_by_id: me, title: trim(a.p_title), url: null, image_url: null, price: null,
         notes: trim(a.p_notes), priority: 2, tags: [], shop: null, city: null, occasion_id: null, claimed_by_id: null, purchased: true,
         archived: false, given_at: a.p_given_at || today(), given_by_id: a.p_givers?.[0] || a.p_giver || me, given_by_ids: a.p_givers?.length ? a.p_givers : [a.p_giver || me], created_at: new Date().toISOString(), contributions: [] };
       d.items.push(it); return it.id;

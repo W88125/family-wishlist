@@ -43,11 +43,12 @@ export function rankIdeas(person, ctx) {
   const byIdea = en => IDEAS.find(x => x.en === en);
 
   // what their own list says: interests behind the things they want, weighted by how much
-  const list = ctx.items.filter(i => i.recipient_id === p.id && !i.given_at);
+  const isFor = i => i.recipient_id === p.id || (i.also_for || []).includes(p.id);
+  const list = ctx.items.filter(i => isFor(i) && !i.given_at);
   const listTags = {};
   for (const i of list) for (const t of new Set([...(i.tags || []).filter(t => TAGS[t]), ...autoTags(i.title)])) listTags[t] = (listTags[t] || 0) + (i.priority === 1 ? 1.5 : 1);
   // what they received before: never the same thing, and some variety
-  const past = ctx.items.filter(i => i.recipient_id === p.id && i.given_at);
+  const past = ctx.items.filter(i => isFor(i) && i.given_at);
   const recent = past.filter(i => (today - new Date(i.given_at)) / 864e5 < 800);
   const pastTags = {};
   for (const i of recent) for (const t of autoTags(i.title)) pastTags[t] = (pastTags[t] || 0) + 1;
@@ -59,7 +60,7 @@ export function rankIdeas(person, ctx) {
   // what the rest of the family put on lists, and who shares at least two interests with them
   const ticked0 = (p.interests || []).filter(x => TAGS[x]);
   const kin = new Set((ctx.people || []).filter(q => q.id !== p.id && (q.interests || []).filter(x => ticked0.includes(x)).length >= 2).map(q => q.id));
-  const others = ctx.items.filter(i => i.recipient_id && i.recipient_id !== p.id);
+  const others = ctx.items.filter(i => i.recipient_id && !isFor(i));
   const nameOf = id => (ctx.people || []).find(q => q.id === id)?.name || '';
 
   const pr = p.prefs || {};

@@ -75,7 +75,10 @@ function similar(a, b) {
   const hit = A.filter(w => B.some(x => x === w || (Math.min(x.length, w.length) > 3 && (x.startsWith(w) || w.startsWith(x))))).length;
   return hit / Math.min(A.length, B.length) >= 0.6;
 }
-const historyFor = pid => S.items.filter(i => i.given_at && i.recipient_id === pid);
+// a gift can be for several people (recipient_id plus also_for)
+const forsOf = i => i.recipient_id ? [i.recipient_id, ...(i.also_for || []).filter(x => x !== i.recipient_id)] : [];
+const isFor = (i, pid) => forsOf(i).includes(pid);
+const historyFor = pid => S.items.filter(i => i.given_at && isFor(i, pid));
 const pastMatch = (pid, title, except) => historyFor(pid).find(h => h.id !== except && similar(h.title, title));
 
 /* occasions, birthdays included */
@@ -109,7 +112,7 @@ function matchScore(p, tags, price, title) {
   if (tags.includes('toys')) s += ['baby', 'kid'].includes(p.age_group) ? 2 : -3;
   if (price != null && p.budget != null) s += price <= p.budget ? 1 : -2;
   if (pastMatch(p.id, title)) s -= 6;
-  if (S.items.some(i => !i.given_at && i.recipient_id === p.id && similar(i.title, title))) s -= 4;
+  if (S.items.some(i => !i.given_at && isFor(i, p.id) && similar(i.title, title))) s -= 4;
   return { p, s, hits };
 }
 const matchesFor = i => S.people.map(p => matchScore(p, itemTags(i), i.price, i.title)).filter(m => m.s > 0 && m.hits.length).sort((a, b) => b.s - a.s).slice(0, 3);
@@ -376,13 +379,14 @@ const visHint = (rid, v) => !rid ? t(v === 'all' ? 'hintPool' : 'hintPrivate')
   : rid === S.me ? t(v === 'all' ? 'hintMine' : 'hintPrivate')
   : v === 'me' ? t('hintOnlyMe', { name: nameOf(rid) }) : t(v === 'all' ? 'hintShown' : 'hintSecret', { name: nameOf(rid) });
 function card(i, extra = '') {
-  const id = esc(i.id), forMe = i.recipient_id === S.me, own = i.added_by_id === S.me;
+  const id = esc(i.id), forMe = isFor(i, S.me), own = i.added_by_id === S.me;
   const title = i.url && /^https?:\/\//i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title);
   const occ = i.occasion_id && S.occasions.find(o => o.id === i.occasion_id);
   const past = i.recipient_id && !i.given_at && pastMatch(i.recipient_id, i.title, i.id);
   const tags = [
     `<span class="tag p${i.priority}">${t('prio' + i.priority)}</span>`,
     i.recipient_id && i.added_by_id !== i.recipient_id ? `<span class="tag line">${t('ideaFrom', { name: own ? t('you') : esc(nameOf(i.added_by_id)) })}</span>` : '',
+    forsOf(i).length > 1 ? `<span class="tag line shared">👥 ${esc(t('forNames', { names: namesList(forsOf(i)) }))}</span>` : '',
     !i.recipient_id ? `<span class="tag line">${t('openIdeaBy', { name: own ? t('you') : esc(nameOf(i.added_by_id)) })}</span>` : '',
     i.archived ? `<span class="tag gone">${t('removed')}</span>` : '',
     occ ? `<span class="tag line">${esc(occ.name)}</span>` : '',
@@ -611,7 +615,7 @@ function viewPerson(pid) {
 
 function renderList() {
   const pid = S.view, f = S.f, q = fold(f.q.trim());
-  let rows = S.items.filter(i => i.recipient_id === pid && !i.given_at && !i.archived);
+  let rows = S.items.filter(i => isFor(i, pid) && !i.given_at && !i.archived);
   if (q) rows = rows.filter(i => fold(i.title + ' ' + (i.notes || '')).includes(q));
   if (f.occ === '__bday') rows = rows.filter(i => (i.tags || []).includes('birthday'));
   else if (f.occ) rows = rows.filter(i => i.occasion_id === f.occ);
@@ -625,7 +629,7 @@ function renderList() {
     dear: (a, b) => (b.price ?? -1) - (a.price ?? -1)
   }[f.sort] || (() => 0);
   rows.sort(by);
-  const any = S.items.some(i => i.recipient_id === pid && !i.given_at && !i.archived);
+  const any = S.items.some(i => isFor(i, pid) && !i.given_at && !i.archived);
   const name = esc(nameOf(pid));
   // the recipient never gets the "purchased" flag, so this section cannot spoil anything
   const bought = rows.filter(i => i.purchased), open = rows.filter(i => !i.purchased);
@@ -1007,7 +1011,7 @@ function quickDrafts(rows) {
 /* ---------------- history ---------------- */
 function viewHistory() {
   let rows = S.items.filter(i => i.given_at);
-  if (S.histPerson) rows = rows.filter(i => i.recipient_id === S.histPerson);
+  if (S.histPerson) rows = rows.filter(i => isFor(i, S.histPerson));
   rows.sort((a, b) => b.given_at.localeCompare(a.given_at));
   const years = [...new Set(rows.map(i => parseD(i.given_at).getFullYear()))];
   return `
@@ -1016,7 +1020,7 @@ function viewHistory() {
   <div class="tools"><select id="histPerson" aria-label="${t('forWhom')}">${opts([['', t('everyone')], ...S.people.map(p => [p.id, p.name])], S.histPerson)}</select></div>
   ${years.map(y => `<h3 class="year">${y}</h3><ul class="hist">${rows.filter(i => parseD(i.given_at).getFullYear() === y).map(i => `
     <li><span class="what">${esc(i.title)}</span>
-      <span class="who">${t('fromTo', { from: esc(namesList(givers(i)) || '?'), to: esc(i.recipient_id === S.me ? t('youLower') : nameOf(i.recipient_id)) })}</span>
+      <span class="who">${t('fromTo', { from: esc(namesList(givers(i)) || '?'), to: esc(forsOf(i).length > 1 ? namesList(forsOf(i)) : i.recipient_id === S.me ? t('youLower') : nameOf(i.recipient_id)) })}</span>
       <span class="when">${esc(fmtDate(i.given_at))}</span>
       ${i.added_by_id === S.me || givers(i).includes(S.me) ? `<span><button type="button" class="link" data-act="setGivers" data-id="${esc(i.id)}">${t('editGivers')}</button><button type="button" class="link" data-act="del" data-id="${esc(i.id)}">${t('remove')}</button></span>` : ''}</li>`).join('')}</ul>`).join('')
     || `<div class="empty">${mascot(season())}<h3>${t('historyEmpty')}</h3><p>${t('historyEmptyHint')}</p></div>`}`;
@@ -1225,6 +1229,8 @@ function itemDialog(item, preset = {}) {
   let touchedTags = !!item || !!(preset.tags && preset.tags.length);
   openDialog(item ? t('editIdea') : t('addIdea'), `
     <label>${t('forWhom')} <select id="fFor">${peopleOpts(it.recipient_id || '', [['', t('openIdeaAnyone')]])}</select></label>
+    <details id="fAlsoBox" class="alsoFor"${(it.also_for || []).length ? ' open' : ''}><summary>${t('alsoFor')}</summary>
+      ${giverToggles('fAlso', it.also_for || [], p => p.list_shown !== false)}<p class="note">${t('alsoForNote')}</p></details>
     <fieldset class="visField"><legend>${t('visibility')}</legend><div class="toggles">
       <label class="tog"><input type="radio" name="fvis" value="me"><span>🔒 <span id="fvisMe">${t('visPrivate')}</span></span></label>
       <label class="tog" id="fvisGivers"><input type="radio" name="fvis" value="givers"><span>🎁 ${t('visGivers')}</span></label>
@@ -1263,7 +1269,8 @@ function itemDialog(item, preset = {}) {
       p_id: item?.id || null, p_recipient: recipient, p_title: $('#fTitle').value, p_url: normUrl($('#fUrl').value) || null,
       p_image_url: image, p_price: num($('#fPrice').value), p_notes: $('#fNotes').value, p_priority: +$('#fPrio').value,
       p_tags: tags, p_shop: shopSel === '__other' ? $('#fShopName').value : shopSel || null, p_city: $('#fCity').value,
-      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis() === 'all', p_only_me: getVis() === 'me' && isForOther(recipient), ...groupsArg()
+      p_occasion: occ && occ !== '__bday' ? occ : null, p_visible: getVis() === 'all', p_only_me: getVis() === 'me' && isForOther(recipient), ...groupsArg(),
+      p_also: recipient ? checked('fAlso').filter(x => x !== recipient) : []
     };
     if (document.querySelector('input[name="fgrp"]') && !document.querySelector('input[name="fgrp"]:checked')) { toast(t('pickAGroup')); return false; }
     return (await act('save_item', args, item ? t('saved') : t('added'))) !== false;
@@ -1284,7 +1291,9 @@ function itemDialog(item, preset = {}) {
     if (u) $('#fImg').src = u;
   };
   const hint = () => {
-    $('#fHint').textContent = visHint($('#fFor').value || null, getVis());
+    const r = $('#fFor').value || null, also = r ? checked('fAlso').filter(x => x !== r) : [];
+    const h = visHint(r, getVis());
+    $('#fHint').textContent = also.length ? h.split(nameOf(r)).join(namesList([r, ...also])) : h;
   };
   const dup = () => {
     const r = $('#fFor').value, title = $('#fTitle').value.trim();
@@ -1302,7 +1311,14 @@ function itemDialog(item, preset = {}) {
   };
   showImg(); hint(); dup();
   // a new person gets the safe default again: surprises start private
-  $('#fFor').addEventListener('change', () => { setVis(isForOther($('#fFor').value || null) ? 'givers' : 'all'); hint(); dup(); });
+  // the main person is never also in "also for"; an open idea is for nobody yet
+  const alsoSync = () => {
+    const r = $('#fFor').value; $('#fAlsoBox').hidden = !r;
+    document.querySelectorAll('input[name="fAlso"]').forEach(x => { const hide = x.value === r; x.closest('label').hidden = hide; if (hide) x.checked = false; });
+  };
+  alsoSync();
+  document.querySelectorAll('input[name="fAlso"]').forEach(x => x.addEventListener('change', () => hint()));
+  $('#fFor').addEventListener('change', () => { setVis(isForOther($('#fFor').value || null) ? 'givers' : 'all'); hint(); dup(); alsoSync(); });
   $('#fTitle').addEventListener('input', () => { dup(); autoTag(); });
   document.querySelectorAll('input[name="ftag"]').forEach(x => x.addEventListener('change', () => { touchedTags = true; }));
   $('#fShop').addEventListener('change', () => { $('#fShopNameL').hidden = $('#fShop').value !== '__other'; });
@@ -1424,11 +1440,11 @@ const giverToggles = (name, sel, keep, except = []) => `<div class="toggles">${S
 const seesListOf = (pid, rid) => S.groups.some(g => g.members.some(m => m.id === pid) && g.members.some(m => m.id === rid && m.show_list));
 function claimWithDialog(i) {
   openDialog(t('buyTogetherTitle', { title: i.title }), `<p class="note">${t('buyTogetherNote', { name: esc(nameOf(i.recipient_id)) })}</p>
-    ${giverToggles('cWith', i.with_ids || [], p => seesListOf(p.id, i.recipient_id), [i.claimed_by_id, i.recipient_id])}`,
+    ${giverToggles('cWith', i.with_ids || [], p => seesListOf(p.id, i.recipient_id), [i.claimed_by_id, ...forsOf(i)])}`,
   async () => (await act('claim_with', { p_id: i.id, p_with: checked('cWith') }, t('saved'))) !== false);
 }
 function giversDialog(i) {
-  openDialog(t('editGivers'), `<p class="note">${t('giversNote', { title: esc(i.title) })}</p>${giverToggles('gGiver', givers(i), () => true, [i.recipient_id])}`,
+  openDialog(t('editGivers'), `<p class="note">${t('giversNote', { title: esc(i.title) })}</p>${giverToggles('gGiver', givers(i), () => true, forsOf(i))}`,
   async () => {
     const g = checked('gGiver'); if (!g.length) { toast(t('pickAGiver')); return false; }
     return (await act('set_givers', { p_id: i.id, p_givers: g }, t('saved'))) !== false;
@@ -1450,13 +1466,14 @@ function visDialog(i) {
 function historyDialog() {
   openDialog(t('addPast'), `
     <label>${t('forWhom')} <select id="hFor" required>${peopleOpts(S.histPerson || '')}</select></label>
+    <details class="alsoFor"><summary>${t('alsoFor')}</summary>${giverToggles('hAlso', [], () => true)}</details>
     <label>${t('whatWasIt')} <input id="hTitle" maxlength="120" required></label>
     <div class="two">
       <label>${t('when')} <input id="hDate" type="date" required value="${isoD(new Date())}"></label>
     </div>
     <fieldset><legend>${t('fromWhom')}</legend>${giverToggles('hGiver', [S.me], $q => true)}</fieldset>
     <label>${t('notes')} <input id="hNotes" maxlength="500"></label>`,
-  async () => { if (!checked('hGiver').length) { toast(t('pickAGiver')); return false; } return (await act('add_history', { p_recipient: $('#hFor').value, p_title: $('#hTitle').value, p_given_at: $('#hDate').value, p_giver: null, p_givers: checked('hGiver'), p_notes: $('#hNotes').value }, t('added'))) !== false; });
+  async () => { if (!checked('hGiver').length) { toast(t('pickAGiver')); return false; } return (await act('add_history', { p_recipient: $('#hFor').value, p_title: $('#hTitle').value, p_given_at: $('#hDate').value, p_giver: null, p_givers: checked('hGiver'), p_notes: $('#hNotes').value, p_also: checked('hAlso').filter(x => x !== $('#hFor').value) }, t('added'))) !== false; });
 }
 
 function occasionDialog(o) {

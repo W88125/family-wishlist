@@ -410,3 +410,9 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .simList .photo.art span{font-size:26px}
 .simList b{display:block}
 .simList .meta{font-size:13px;opacity:.85}
+
+/* a gift for several people */
+.alsoFor{margin:-4px 0 12px}
+.alsoFor summary{cursor:pointer;font-weight:700;font-size:14px;color:var(--link)}
+.alsoFor .toggles{margin-top:8px}
+.tag.shared{font-weight:700}
