@@ -368,6 +368,14 @@ function similarDialog(i) {
   });
 }
 
+/* ---------------- details drop-down ---------------- */
+const openMore = new Set();
+const moreBox = (key, html) => `<details class="more" data-more="${esc(key)}"${openMore.has(key) ? ' open' : ''}><summary>${t('details')}</summary><div class="moreIn">${html}</div></details>`;
+document.addEventListener('toggle', e => {
+  const d = e.target;
+  if (d.matches?.('details.more')) d.open ? openMore.add(d.dataset.more) : openMore.delete(d.dataset.more);
+}, true);
+
 /* ---------------- gift card ---------------- */
 // who sees an idea: 'me' (only its author), 'givers' (everyone but the person it is for), 'all'
 // 'givers' only exists for an idea about someone else (viewer = who added it)
@@ -383,7 +391,7 @@ function card(i, extra = '') {
   const title = i.url && /^https?:\/\//i.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title);
   const occ = i.occasion_id && S.occasions.find(o => o.id === i.occasion_id);
   const past = i.recipient_id && !i.given_at && pastMatch(i.recipient_id, i.title, i.id);
-  const tags = [
+  const tagArr = [
     `<span class="tag p${i.priority}">${t('prio' + i.priority)}</span>`,
     i.recipient_id && i.added_by_id !== i.recipient_id ? `<span class="tag line">${t('ideaFrom', { name: own ? t('you') : esc(nameOf(i.added_by_id)) })}</span>` : '',
     forsOf(i).length > 1 ? `<span class="tag line shared">👥 ${esc(t('forNames', { names: namesList(forsOf(i)) }))}</span>` : '',
@@ -392,7 +400,9 @@ function card(i, extra = '') {
     occ ? `<span class="tag line">${esc(occ.name)}</span>` : '',
     (i.tags || []).includes('birthday') ? `<span class="tag line">${t('birthday')}</span>` : '',
     i.shop ? `<span class="tag shop">${esc(shopName(i.shop))}${i.city ? ' · ' + esc(i.city) : ''}</span>` : i.city ? `<span class="tag shop">${esc(i.city)}</span>` : ''
-  ].join('');
+  ];
+  // on the card: how much it is wanted, who it is for when several, removed; the rest in Details
+  const headTags = tagArr.filter(x => / p\d"|shared|tag gone/.test(x)).join(''), moreTags = tagArr.filter(x => x && !/ p\d"|shared|tag gone/.test(x)).join('');
 
   let group = '';
   if (i.contributions.length && !forMe) {
@@ -442,17 +452,27 @@ function card(i, extra = '') {
   const where = links.length ? `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(l =>
     `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer"${l.local ? ' class="local"' : ''}>${esc(l.name)}</a>`).join('')}</p></details>` : '';
 
-  const cls = ['card', (i.claimed_by_id || i.purchased) && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
+  const cls = ['card', 'compact', (i.claimed_by_id || i.purchased) && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
+  // main buttons stay on the card; text links (edit, remove, similar…) go in Details
+  const LINK = /<button type="button" class="link"[^>]*>[\s\S]*?<\/button>/g;
+  const links2 = (btns.match(LINK) || []).join(''), main = btns.replace(LINK, '').trim();
+  const groupsTag = i.groups && i.added_by_id === S.me && S.groups.length > 1 ? `<span class="tag line">👥 ${esc(i.groups.map(groupName).join(', ') || t('noGroup'))}</span>` : '';
+  const more = [moreTags || vis || groupsTag ? `<div class="meta">${moreTags}${vis}${groupsTag}</div>` : '',
+    i.notes ? `<p class="notes">${esc(i.notes)}</p>` : '', where, links2 ? `<div class="links">${links2}</div>` : ''].join('');
   return `<article class="${cls}">
-    ${photoHtml(i.image_url, itemTags(i), i.url, i.title)}
+    <div class="ctop">
+      ${photoHtml(i.image_url, itemTags(i), i.url, i.title)}
+      <div class="head">
+        ${S.sel && own && !i.archived && !i.given_at ? `<label class="check pick"><input type="checkbox" data-act="pick" data-id="${id}"${S.sel.has(i.id) ? ' checked' : ''}> ${t('pick')}</label>` : ''}
+        <h3>${title}</h3>
+        <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${headTags}${own && !i.archived && !i.given_at ? `<span class="visMark" title="${esc(visLabel(i.recipient_id, vo))}">${VIS_ICON[vo]}</span>` : ''}${i.notes ? `<span class="visMark" title="${esc(t('notes'))}">📝</span>` : ''}</div>
+      </div>
+    </div>
     <div class="body">
-      ${S.sel && own && !i.archived && !i.given_at ? `<label class="check pick"><input type="checkbox" data-act="pick" data-id="${id}"${S.sel.has(i.id) ? ' checked' : ''}> ${t('pick')}</label>` : ''}
-      <h3>${title}</h3>
-      <div class="meta">${i.price != null ? `<span class="price">${esc(money(i.price))}</span>` : ''}${tags}${vis}${i.groups && i.added_by_id === S.me && S.groups.length > 1 ? `<span class="tag line">👥 ${esc(i.groups.map(groupName).join(', ') || t('noGroup'))}</span>` : ''}</div>
       ${past ? `<p class="warn">${t('givenBefore', { title: esc(past.title), year: parseD(past.given_at).getFullYear() })}</p>` : ''}
-      ${i.notes ? `<p class="notes">${esc(i.notes)}</p>` : ''}
-      ${group}${where}${extra}
-      ${status || btns ? `<div class="foot">${status}${btns}</div>` : ''}
+      ${group}${extra}
+      ${status || main ? `<div class="foot">${status}${main}</div>` : ''}
+      ${more ? moreBox('i' + i.id, more) : ''}
     </div>
   </article>`;
 }
@@ -650,18 +670,25 @@ function renderRecs() {
     const size = sizeKey && (pr[sizeKey] || (sizeKey === 'top' && pr.kids));
     const tips = [size && t('sizeTip', { v: esc(size) }), pr.colours && x.tags.some(tg => ['fashion', 'home'].includes(tg)) && t('colourTip', { v: esc(pr.colours) })].filter(Boolean);
     const links = searchLinks(title, platforms(), P(pid).city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c }));
-    return `<article class="card idea">
-      ${photoHtml(x.img, x.tags, null, '')}
+    const more = (reasons.length > 1 ? `<ul class="why">${reasons.slice(1).map(r => `<li>${why(r)}</li>`).join('')}</ul>` : '')
+      + (hits.length ? `<div class="meta">${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>` : '')
+      + (tips.length ? `<p class="tips">${tips.join(' · ')}</p>` : '')
+      + (x.url ? `<p class="shopLink"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">🛍️ ${t('seeAtShop', { shop: esc(x.shop) })}</a></p>` : `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>`)
+      + `<div class="links"><button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
+          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>`;
+    return `<article class="card idea compact">
+      <div class="ctop">
+        ${photoHtml(x.img, x.tags, null, '')}
+        <div class="head">
+          ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
+          <h3>${esc(title)}</h3>
+          <div class="meta"><span class="price">${x.min === x.max ? esc(money(x.min)) : `${esc(money(x.min))} – ${esc(money(x.max))}`}</span>${x.shop ? `<span class="tag line shopTag">${esc(x.shop)}</span>` : ''}</div>
+        </div>
+      </div>
       <div class="body">
-        ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
-        <h3>${esc(title)}</h3>
-        <div class="meta"><span class="price">${x.min === x.max ? esc(money(x.min)) : `${esc(money(x.min))} – ${esc(money(x.max))}`}</span>${x.shop ? `<span class="tag line shopTag">${esc(x.shop)}</span>` : ''}${hits.map(h => `<span class="tag line">${esc(tagLabel(h, l))}</span>`).join('')}</div>
-        ${reasons.length ? `<ul class="why">${reasons.map(r => `<li>${why(r)}</li>`).join('')}</ul>` : ''}
-        ${tips.length ? `<p class="tips">${tips.join(' · ')}</p>` : ''}
-        ${x.url ? `<p class="shopLink"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">🛍️ ${t('seeAtShop', { shop: esc(x.shop) })}</a></p>` : `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>`}
-        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-url="${esc(x.url || '')}" data-shop="${esc(x.shop || '')}" data-img="${esc(x.img || '')}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
-          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
-          <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>
+        ${reasons.length ? `<ul class="why">${`<li>${why(reasons[0])}</li>`}</ul>` : ''}
+        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-url="${esc(x.url || '')}" data-shop="${esc(x.shop || '')}" data-img="${esc(x.img || '')}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button></div>
+        ${moreBox('s' + x.id, more)}
       </div></article>`;
   }).join('') || `<p class="note">${t('noMoreIdeas')}</p>`;
   setTimeout(fillPhotos);

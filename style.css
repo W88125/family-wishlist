@@ -416,3 +416,28 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .alsoFor summary{cursor:pointer;font-weight:700;font-size:14px;color:var(--link)}
 .alsoFor .toggles{margin-top:8px}
 .tag.shared{font-weight:700}
+
+/* compact cards: picture beside the title, the rest under "Details" */
+.card.compact .ctop{display:grid;grid-template-columns:72px 1fr;gap:12px;align-items:start;padding:12px 14px 0}
+.card.compact .ctop>.photo{width:72px;height:72px;aspect-ratio:1;border-radius:14px;object-fit:cover}
+.card.compact .ctop>.photo.art span{font-size:32px}
+.card.idea.compact .ctop>.photo:not(.art){object-fit:contain;background:#fff}
+.card.compact .head{display:flex;flex-direction:column;gap:5px;min-width:0}
+.card.compact h3{font-size:17px;line-height:1.25}
+.card.compact .price{font-size:16px}
+.card.compact .body{padding:8px 14px 10px;gap:7px}
+.card.compact .foot{padding-top:6px}
+.card.compact .status{font-size:14px}
+.card.compact .why{margin:0}
+.card.idea.compact .fit{margin:0}
+.visMark{font-size:13px;line-height:1}
+.more{border-top:1px dashed var(--line);margin-top:2px}
+.more>summary{cursor:pointer;list-style:none;font-weight:700;font-size:13px;color:var(--link);min-height:30px;display:flex;align-items:center;gap:6px}
+.more>summary::-webkit-details-marker{display:none}
+.more>summary::after{content:"▾";transition:transform .15s}
+.more[open]>summary::after{transform:rotate(180deg)}
+.moreIn{display:flex;flex-direction:column;gap:8px;padding-bottom:4px}
+.moreIn .links{display:flex;flex-wrap:wrap;gap:4px 12px}
+.moreIn .where summary{min-height:26px}
+@media (prefers-reduced-motion:reduce){.more>summary::after{transition:none}}
+.grid:has(.card.compact){align-items:start}
