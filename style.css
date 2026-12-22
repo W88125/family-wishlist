@@ -399,3 +399,14 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 .updateBar{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:11;display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:center;
   background:var(--card,#fff);color:var(--ink);border:2px solid var(--accent);border-radius:16px;padding:10px 16px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-weight:700;max-width:calc(100vw - 24px)}
 .updateBar[hidden]{display:none}
+
+/* automatic pictures: the colourful one when there is no photo */
+.photo.art{aspect-ratio:auto;height:92px;display:grid;place-items:center;background:linear-gradient(135deg,hsl(var(--h) 85% 88%),hsl(calc(var(--h) + 40) 80% 78%))}
+.photo.art span{font-size:44px;line-height:1;filter:drop-shadow(0 2px 3px rgb(0 0 0/.15))}
+.card.idea>.photo:not(.art){aspect-ratio:4/3;object-fit:contain;background:#fff}
+.simList{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.simList li{display:grid;grid-template-columns:72px 1fr auto;gap:12px;align-items:center}
+.simList .photo{width:72px;height:56px;aspect-ratio:auto;border-radius:10px;object-fit:cover}
+.simList .photo.art span{font-size:26px}
+.simList b{display:block}
+.simList .meta{font-size:13px;opacity:.85}

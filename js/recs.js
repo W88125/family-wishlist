@@ -9,6 +9,8 @@
 //  - the next occasion: its season, and how many days are left (little time: no delivery needed)
 //  - history: never twice the same gift, and a little variety across the years
 //  - what the family marked "already owned" or "not for them" (and what that teaches)
+//  - what the family actually adds: an idea already on other lists is a proven pick, more
+//    so on the list of someone who shares their interests
 // Then a variety pass so six suggestions do not all come from one interest.
 
 import { IDEAS, TAGS, autoTags } from './ideas.js';
@@ -30,7 +32,7 @@ const ALCOHOL = /alcohol|alcool|sober|sobre|pregnan|enceinte|sans alcool|no alco
 
 /**
  * person: { id, age_group, interests, budget, prefs, dislikes, owned_ideas }
- * ctx: { items (all visible items), occasion ({ date, name } or null), familySize, today (Date), similar(a, b) }
+ * ctx: { items (all visible items), people (all visible people), occasion ({ date, name } or null), familySize, today (Date), similar(a, b) }
  * returns [{ x, s, why: [[key, params]], fit, sizeKey }] best first
  */
 export function rankIdeas(person, ctx) {
@@ -53,6 +55,12 @@ export function rankIdeas(person, ctx) {
   const missTags = {}, ownTags = {};
   for (const en of setAside) for (const t of byIdea(en)?.tags || []) missTags[t] = (missTags[t] || 0) + 1;
   for (const en of owned) for (const t of byIdea(en)?.tags || []) ownTags[t] = (ownTags[t] || 0) + 1;
+
+  // what the rest of the family put on lists, and who shares at least two interests with them
+  const ticked0 = (p.interests || []).filter(x => TAGS[x]);
+  const kin = new Set((ctx.people || []).filter(q => q.id !== p.id && (q.interests || []).filter(x => ticked0.includes(x)).length >= 2).map(q => q.id));
+  const others = ctx.items.filter(i => i.recipient_id && i.recipient_id !== p.id);
+  const nameOf = id => (ctx.people || []).find(q => q.id === id)?.name || '';
 
   const pr = p.prefs || {};
   const loves = new Set(toks([pr.loves, pr.colours].filter(Boolean).join(' ')));
@@ -88,6 +96,13 @@ export function rankIdeas(person, ctx) {
     if (lts) { s += 1.2 * lts; why.push(['rTheirList', { tag: x.tags[lt.indexOf(Math.max(...lt))] }]); }
     const lv = [...loves].filter(w => hit(W, w));
     if (lv.length) { s += 2.5; why.push(['rLoves', { what: lv[0] }]); }
+    // the family's own picks
+    const on = others.filter(i => similar(i.title, x.en) || similar(i.title, x.fr));
+    if (on.length) {
+      const who = [...new Set(on.map(i => i.recipient_id))], mate = who.find(id => kin.has(id));
+      s += Math.min(2.5, 1 + .5 * (who.length - 1)) + (mate ? 1.5 : 0);
+      why.push(mate ? ['rLikeMinded', { name: nameOf(mate) }] : [who.length > 1 ? 'rPopular' : 'rPopular1', { n: who.length }]);
+    }
     for (const t of x.tags) { s -= 1.5 * (missTags[t] || 0); s += .5 * Math.min(2, ownTags[t] || 0); }
     // nothing known about them yet: gentle, broad ideas first
     if (!ticked.length && !typed.length && !list.length) s += x.tags.some(t => ['experiences', 'home', 'wellness', 'boardgames', 'reading', 'movies'].includes(t)) ? 2 : 0;
@@ -131,7 +146,7 @@ export function rankIdeas(person, ctx) {
   // how well it fits, for a small label
   const top = picked[0]?.s || 1;
   // only when it matches something real about them, never on general picks
-  const real = o => o.why.some(([k]) => ['rInterest', 'rTyped', 'rTheirList', 'rLoves'].includes(k));
+  const real = o => o.why.some(([k]) => ['rInterest', 'rTyped', 'rTheirList', 'rLoves', 'rLikeMinded'].includes(k));
   for (const o of picked) o.fit = !real(o) ? null : o.s >= 6 && o.s >= top * .6 ? 'great' : o.s >= 3 ? 'good' : null;
   return picked;
 }

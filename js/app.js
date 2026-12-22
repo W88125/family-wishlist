@@ -119,9 +119,10 @@ const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.c
 const ownedIdeas = p => p.owned_ideas || [];
 // the next occasion for this person: their birthday or one for everyone
 const nextFor = pid => occasionsAll().find(o => daysUntil(o.date) >= 0 && (!o.person_id || o.person_id === pid));
+const rankFor = pid => rankIdeas(P(pid), { items: S.items, people: S.people, occasion: nextFor(pid), similar,
+  familySize: S.people.filter(x => x.list_shown !== false).length, today: new Date() }).filter(o => o.s > -4);
 function recommend(pid) {
-  const all = rankIdeas(P(pid), { items: S.items, occasion: nextFor(pid), similar,
-    familySize: S.people.filter(x => x.list_shown !== false).length, today: new Date() }).filter(o => o.s > -4);
+  const all = rankFor(pid);
   const start = all.length ? S.recOffset % all.length : 0;
   return [...all.slice(start), ...all.slice(0, start)].slice(0, 6);
 }
@@ -166,6 +167,7 @@ function openDialog(title, body, onSubmit, saveLabel) {
   $('#dlgBody').innerHTML = body;
   $('#dlgSave').textContent = saveLabel || t('save');
   $('#dlgCancel').textContent = t('cancel');
+  $('#dlgCancel').hidden = false;
   dlgSubmit = onSubmit;
   $('#dlg').showModal();
   $('#dlgBody').querySelector('input:not([type=checkbox]):not([type=file]),select,textarea')?.focus();
@@ -280,6 +282,87 @@ function render() {
   if (v === 'family') loadFeedback();
   if (P(v)) { renderList(); renderRecs(); }
   else if (v === 'pool') renderSelBar();
+  fillPhotos();
+}
+
+/* ---------------- automatic pictures ---------------- */
+// A gift without a photo: the shop's own picture when it has a link (read once, kept on this
+// device), a book cover for books, otherwise a colourful picture of its interest.
+const TAG_ICON = { cooking: '🍳', coffee: '☕', tea: '🍵', wine: '🍷', reading: '📚', music: '🎵', gaming: '🎮', boardgames: '🎲',
+  sport: '⚽', running: '👟', cycling: '🚲', outdoors: '🏕️', gardening: '🌱', travel: '✈️', art: '🎨', crafts: '🧶', photography: '📷',
+  tech: '🎧', fashion: '👗', beauty: '💄', wellness: '🕯️', home: '🛋️', movies: '🎬', animals: '🐾', science: '🔭', diy: '🔧',
+  yoga: '🧘', toys: '🧸', experiences: '🎟️' };
+const ART_HUE = { cooking: 20, coffee: 30, tea: 95, wine: 340, reading: 210, music: 270, gaming: 250, boardgames: 45, sport: 140, running: 170,
+  cycling: 190, outdoors: 120, gardening: 105, travel: 200, art: 300, crafts: 320, photography: 230, tech: 220, fashion: 330, beauty: 345,
+  wellness: 280, home: 35, movies: 0, animals: 25, science: 240, diy: 15, yoga: 160, toys: 50, experiences: 310 };
+const artOf = tags => { const tg = (tags || []).find(x => TAG_ICON[x]); return (TAG_ICON[tg] || '🎁') + '|' + (tg ? ART_HUE[tg] : 330); };
+const artHtml = (art, auto = '') => { const [ic, h] = art.split('|');
+  return `<div class="photo art" aria-hidden="true" data-art="${esc(art)}" style="--h:${+h}"${auto ? ` data-auto="${esc(auto)}"` : ''}><span>${ic}</span></div>`; };
+const PIC = 'wl_pic:';
+function picCached(key) {
+  try { const v = JSON.parse(localStorage.getItem(PIC + key)); if (v && (v.u || Date.now() - v.t < 7 * 864e5)) return v; } catch {}
+  return null;
+}
+// key to look a picture up with: the shop link, or the title of a book
+const picKey = (url, title, tags) => url && /^https:\/\//i.test(url) ? url : !url && title && (tags || []).includes('reading') ? 'book:' + title : '';
+function photoHtml(src, tags, url, title) {
+  const art = artOf(tags);
+  if (safeImg(src)) return `<img class="photo" src="${esc(src)}" alt="" loading="lazy" data-art="${art}">`;
+  const key = picKey(url, title, tags), c = key && picCached(key);
+  if (c?.u && safeImg(c.u)) return `<img class="photo" src="${esc(c.u)}" alt="" loading="lazy" data-art="${art}">`;
+  return artHtml(art, key && !c ? key : '');
+}
+// a picture that does not load becomes the colourful one
+document.addEventListener('error', e => {
+  const im = e.target;
+  if (im.tagName === 'IMG' && im.classList.contains('photo') && im.dataset.art) im.outerHTML = artHtml(im.dataset.art);
+}, true);
+async function findPic(key) {
+  if (key.startsWith('book:')) {
+    const r = await fetch('https://openlibrary.org/search.json?limit=1&fields=cover_i&q=' + encodeURIComponent(key.slice(5)), { signal: AbortSignal.timeout(12000) });
+    if (!r.ok) throw new Error('lookup');
+    const c = (await r.json()).docs?.[0]?.cover_i;
+    return c ? `https://covers.openlibrary.org/b/id/${c}-M.jpg` : null;
+  }
+  if (!api.features.preview || api.kind === 'demo') throw new Error('preview_unavailable');
+  const r = await api.linkPreview(key);
+  return r && !r.error && safeImg(r.image) ? r.image : null;
+}
+const picQueue = new Set(); let picBusy = 0, picBudget = 30;      // at most 30 look-ups per visit, 2 at a time
+function fillPhotos() {
+  document.querySelectorAll('.photo.art[data-auto]').forEach(el => picQueue.add(el.dataset.auto));
+  while (picBusy < 2 && picQueue.size && picBudget > 0) {
+    const key = picQueue.values().next().value; picQueue.delete(key);
+    if (picCached(key)) continue;
+    picBusy++; picBudget--;
+    findPic(key).then(u => {
+      try { localStorage.setItem(PIC + key, JSON.stringify({ u, t: Date.now() })); } catch {}
+      if (u) document.querySelectorAll('.photo.art[data-auto]').forEach(el => {
+        if (el.dataset.auto === key) el.outerHTML = `<img class="photo" src="${esc(u)}" alt="" data-art="${esc(el.dataset.art)}">`;
+      });
+      else document.querySelectorAll('.photo.art[data-auto]').forEach(el => { if (el.dataset.auto === key) delete el.dataset.auto; });
+    }).catch(() => {}).finally(() => { picBusy--; fillPhotos(); });
+  }
+}
+
+/* ---------------- similar ideas ---------------- */
+function similarDialog(i) {
+  const pid = i.recipient_id && P(i.recipient_id) ? i.recipient_id : S.me, base = itemTags(i), l = getLang();
+  const found = !base.length ? [] : rankFor(pid)
+    .map(o => ({ ...o, ov: o.x.tags.filter(tg => base.includes(tg)).length }))
+    .filter(o => o.ov && !similar(i.title, o.x.en) && !similar(i.title, o.x.fr))
+    .sort((a, b) => (b.ov * 3 + b.s) - (a.ov * 3 + a.s)).slice(0, 6);
+  openDialog(t('similarTitle', { title: i.title }), found.length ? `<ul class="simList">${found.map((o, k) => `<li>
+      ${photoHtml(o.x.img, o.x.tags, null, '')}
+      <div><b>${esc(o.x[l])}</b><span class="meta"><span class="price">${o.x.min === o.x.max ? esc(money(o.x.min)) : `${esc(money(o.x.min))} – ${esc(money(o.x.max))}`}</span>${o.x.shop ? ` · ${o.x.url ? `<a href="${esc(o.x.url)}" target="_blank" rel="noopener noreferrer">${esc(o.x.shop)}</a>` : esc(o.x.shop)}` : ''}</span></div>
+      <button type="button" class="btn ghost small" data-k="${k}">${t('addThis')}</button></li>`).join('')}</ul>`
+    : `<p class="note">${t('noSimilar')}</p>`, () => true, t('done'));
+  $('#dlgCancel').hidden = true;
+  $('#dlgBody .simList')?.addEventListener('click', e => {
+    const b = e.target.closest('button[data-k]'); if (!b) return;
+    const x = found[+b.dataset.k].x;
+    itemDialog(null, { recipient: i.recipient_id || '', title: x[l], price: x.min, url: x.url || '', shop: x.shop || '', image: x.img || null, tags: x.tags });
+  });
 }
 
 /* ---------------- gift card ---------------- */
@@ -348,6 +431,7 @@ function card(i, extra = '') {
   const vo = visOf(i);
   const vis = own && !i.archived && !i.given_at ? `<button type="button" class="vis v-${vo}${i.visible ? ' on' : ''}" data-act="vis" data-id="${id}" aria-label="${esc(visLabel(i.recipient_id, vo))}. ${esc(visHint(i.recipient_id, vo))}" title="${esc(visHint(i.recipient_id, vo))}">${VIS_ICON[vo]} ${esc(visLabel(i.recipient_id, vo))}</button>`
     : forOther && i.visible && !forMe && !i.given_at ? `<span class="tag line">👁 ${t('visTo', { name: esc(nameOf(i.recipient_id)) })}</span>` : '';
+  if (!i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="similar" data-id="${id}">${t('similarIdeas')}</button>`;
   if (own && !i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="edit" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="del" data-id="${id}">${t('remove')}</button>`;
 
   const links = !i.given_at && !i.archived ? searchLinks(i.title, platforms(), i.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
@@ -356,7 +440,7 @@ function card(i, extra = '') {
 
   const cls = ['card', (i.claimed_by_id || i.purchased) && !forMe ? 'taken' : '', i.archived ? 'gone' : ''].join(' ');
   return `<article class="${cls}">
-    ${safeImg(i.image_url) ? `<img class="photo" src="${esc(i.image_url)}" alt="" loading="lazy">` : ''}
+    ${photoHtml(i.image_url, itemTags(i), i.url, i.title)}
     <div class="body">
       ${S.sel && own && !i.archived && !i.given_at ? `<label class="check pick"><input type="checkbox" data-act="pick" data-id="${id}"${S.sel.has(i.id) ? ' checked' : ''}> ${t('pick')}</label>` : ''}
       <h3>${title}</h3>
@@ -563,6 +647,7 @@ function renderRecs() {
     const tips = [size && t('sizeTip', { v: esc(size) }), pr.colours && x.tags.some(tg => ['fashion', 'home'].includes(tg)) && t('colourTip', { v: esc(pr.colours) })].filter(Boolean);
     const links = searchLinks(title, platforms(), P(pid).city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c }));
     return `<article class="card idea">
+      ${photoHtml(x.img, x.tags, null, '')}
       <div class="body">
         ${fit ? `<span class="fit ${fit}">${t(fit === 'great' ? 'fitGreat' : 'fitGood')}</span>` : ''}
         <h3>${esc(title)}</h3>
@@ -570,11 +655,12 @@ function renderRecs() {
         ${reasons.length ? `<ul class="why">${reasons.map(r => `<li>${why(r)}</li>`).join('')}</ul>` : ''}
         ${tips.length ? `<p class="tips">${tips.join(' · ')}</p>` : ''}
         ${x.url ? `<p class="shopLink"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">🛍️ ${t('seeAtShop', { shop: esc(x.shop) })}</a></p>` : `<details class="where"><summary>${t('whereToBuy')}</summary><p>${links.map(k => `<a href="${esc(k.href)}" target="_blank" rel="noopener noreferrer"${k.local ? ' class="local"' : ''}>${esc(k.name)}</a>`).join('')}</p></details>`}
-        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-url="${esc(x.url || '')}" data-shop="${esc(x.shop || '')}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
+        <div class="foot"><button type="button" class="btn ghost small" data-act="useIdea" data-title="${esc(title)}" data-price="${x.min}" data-url="${esc(x.url || '')}" data-shop="${esc(x.shop || '')}" data-img="${esc(x.img || '')}" data-tags="${esc(x.tags.join(' '))}">${t('addThis')}</button>
           <button type="button" class="link" data-act="ownIdea" data-idea="${esc(x.en)}">${t(pid === S.me ? 'iOwnIt' : 'ownsIt')}</button>
           <button type="button" class="link" data-act="ownIdea" data-idea="${esc(SET_ASIDE + x.en)}">${t(pid === S.me ? 'notForMe' : 'notForThem')}</button></div>
       </div></article>`;
   }).join('') || `<p class="note">${t('noMoreIdeas')}</p>`;
+  setTimeout(fillPhotos);
   const own = ownedIdeas(P(pid)), box = $('#ownedIdeas');
   box.hidden = !own.length;
   const aside = own.filter(x => x.startsWith(SET_ASIDE)).length;
@@ -1131,7 +1217,7 @@ async function loadFeedback() {
 /* ---------------- dialogs ---------------- */
 const getVis = () => document.querySelector('input[name="fvis"]:checked')?.value || 'me';
 function itemDialog(item, preset = {}) {
-  const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: preset.url || '', image_url: null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: preset.shop || '', city: '', occasion_id: '' };
+  const it = item || { recipient_id: preset.recipient ?? S.me, title: preset.title || '', url: preset.url || '', image_url: preset.image || null, price: preset.price ?? null, notes: '', priority: 2, tags: preset.tags || [], shop: preset.shop || '', city: '', occasion_id: '' };
   const enabled = platforms();
   const isOther = it.shop && !platform(it.shop);
   const occVal = (it.tags || []).includes('birthday') ? '__bday' : it.occasion_id || '';
@@ -1452,7 +1538,8 @@ $('#view').addEventListener('click', e => {
     case 'unownIdea': return setIdeaOwned(S.view, b.dataset.idea, false);
     case 'moreRecs': S.recOffset += 6; return renderRecs();
     case 'ai': return askAi(id);
-    case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), url: b.dataset.url || '', shop: b.dataset.shop || '', tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
+    case 'similar': return it && similarDialog(it);
+    case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), url: b.dataset.url || '', shop: b.dataset.shop || '', image: b.dataset.img || null, tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
     case 'addHistory': return historyDialog();
     case 'addOcc': return occasionDialog();
     case 'editOcc': return occasionDialog(S.occasions.find(o => o.id === id));
