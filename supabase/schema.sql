@@ -1,4 +1,4 @@
--- Family wishlist database (version 8)
+-- Family wishlist database (version 11)
 -- Run in Supabase (safe to run again, it keeps your data): SQL Editor -> New query -> paste this whole file -> Run.
 -- Before the first run, change the family code near the end (it becomes the code of the first group).
 --
@@ -18,6 +18,8 @@
 --    An idea for someone else can also be "only me" (version 9): nobody else sees it.
 --  * Family members who have not joined (kids, grandparents) are "managed":
 --    anyone who shares a group with them can edit their profile and list.
+--  * A gift can be for several people at once (version 11), such as one present for a
+--    couple: each of them is kept from the surprise, exactly like the main person.
 --  * Groups (version 8): the family is the first group; anyone can create more
 --    (friends, colleagues), each with its own code. You only see people you share
 --    a group with. Each person chooses, group by group, whether that group sees
@@ -120,6 +122,7 @@ end $$;
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid);
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean);
 drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[]);
+drop function if exists public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[], boolean);
 
 -- ---------- groups (version 8) ----------
 create table if not exists public.wl_groups (
@@ -147,6 +150,8 @@ alter table public.wl_items add column if not exists with_ids uuid[] not null de
 alter table public.wl_items add column if not exists given_by_ids uuid[];
 -- an idea for someone else that only its author sees (a note to self)
 alter table public.wl_items add column if not exists only_me boolean not null default false;
+-- a gift for several people (version 11): the others it is for, besides recipient_id
+alter table public.wl_items add column if not exists also_for uuid[] not null default '{}';
 -- sizes and preferences (version 10): a few known fields, each short text
 alter table public.wl_people add column if not exists prefs jsonb not null default '{}';
 alter table public.wl_people add column if not exists prefs_updated date;
@@ -264,9 +269,10 @@ $$;
 create or replace function public.wl_reaches(p_id uuid, p_me uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from wl_items i where i.id = p_id and (
-    i.added_by_id = p_me or i.claimed_by_id = p_me or p_me = any (i.with_ids) or i.recipient_id = p_me
+    i.added_by_id = p_me or i.claimed_by_id = p_me or p_me = any (i.with_ids) or i.recipient_id = p_me or p_me = any (i.also_for)
     or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = p_me)
-    or (i.recipient_id is not null and (not i.only_me or i.given_at is not null) and wl_sees_list(p_me, i.recipient_id, i.groups))
+    or (i.recipient_id is not null and (not i.only_me or i.given_at is not null)
+        and (wl_sees_list(p_me, i.recipient_id, i.groups) or exists (select 1 from unnest(i.also_for) x where wl_sees_list(p_me, x, i.groups))))
     or (i.recipient_id is null and exists (select 1 from wl_members a join wl_members b on b.group_id = a.group_id
           where a.person_id = p_me and b.person_id = i.added_by_id and (i.groups is null or a.group_id = any (i.groups))))));
 $$;
@@ -418,17 +424,17 @@ begin
         where o.person_id is null or wl_in_circle(me, o.person_id)), '[]'::jsonb),
     'items', coalesce((select jsonb_agg(
         jsonb_build_object(
-          'id', i.id, 'recipient_id', i.recipient_id, 'added_by_id', i.added_by_id, 'title', i.title, 'url', i.url,
+          'id', i.id, 'recipient_id', i.recipient_id, 'also_for', i.also_for, 'added_by_id', i.added_by_id, 'title', i.title, 'url', i.url,
           'image_url', i.image_url, 'price', i.price, 'notes', i.notes, 'priority', i.priority, 'tags', i.tags,
           'shop', i.shop, 'city', i.city, 'occasion_id', i.occasion_id, 'archived', i.archived, 'visible', i.visible,
           'only_me', i.only_me and i.added_by_id = me,
           'given_at', i.given_at, 'created_at', i.created_at, 'groups', i.groups,
           'given_by_id', case when i.given_at is not null then i.given_by_id end,
           'given_by_ids', case when i.given_at is not null then coalesce(i.given_by_ids, array_remove(array[i.given_by_id], null)) end,
-          'with_ids', case when i.recipient_id = me and i.given_at is null then '{}'::uuid[] else i.with_ids end,
-          'claimed_by_id', case when i.recipient_id = me and i.given_at is null then null else i.claimed_by_id end,
-          'purchased', case when i.recipient_id = me and i.given_at is null then false else i.purchased end,
-          'contributions', case when i.recipient_id = me and i.given_at is null then '[]'::jsonb else
+          'with_ids', case when (i.recipient_id = me or me = any (i.also_for)) and i.given_at is null then '{}'::uuid[] else i.with_ids end,
+          'claimed_by_id', case when (i.recipient_id = me or me = any (i.also_for)) and i.given_at is null then null else i.claimed_by_id end,
+          'purchased', case when (i.recipient_id = me or me = any (i.also_for)) and i.given_at is null then false else i.purchased end,
+          'contributions', case when (i.recipient_id = me or me = any (i.also_for)) and i.given_at is null then '[]'::jsonb else
              coalesce((select jsonb_agg(jsonb_build_object('person_id', c.person_id, 'amount', c.amount) order by c.created_at)
                          from wl_contrib c where c.item_id = i.id), '[]'::jsonb) end
         ) order by i.priority, i.created_at)
@@ -438,7 +444,7 @@ begin
               (i.added_by_id = me or i.claimed_by_id = me or me = any (i.with_ids)
                or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me)
                or i.visible
-               or (i.recipient_id is not null and i.recipient_id <> me and i.recipient_id <> i.added_by_id))
+               or (i.recipient_id is not null and i.recipient_id <> me and not me = any (i.also_for) and i.recipient_id <> i.added_by_id))
               and (not i.archived or i.claimed_by_id = me or me = any (i.with_ids)
                    or exists (select 1 from wl_contrib c where c.item_id = i.id and c.person_id = me))
             ))), '[]'::jsonb),
@@ -527,14 +533,21 @@ create or replace function public.wl_save_item(
   p_notes text, p_priority int, p_tags text[], p_shop text, p_city text, p_occasion uuid,
   p_visible boolean default null,     -- null: keep it as it is, or the usual default for a new idea
   p_groups uuid[] default null,       -- null: keep; '{}': every group; otherwise only these groups
-  p_only_me boolean default null      -- for someone else: only the author sees it (null: keep)
+  p_only_me boolean default null,     -- for someone else: only the author sees it (null: keep)
+  p_also uuid[] default null          -- the others it is also for (null: keep; '{}': only the main person)
 ) returns uuid language plpgsql security definer set search_path = public as $$
-declare me uuid := wl_viewer(); v uuid; gs uuid[] := wl_my_groups(me, p_groups);
+declare me uuid := wl_viewer(); v uuid; gs uuid[] := wl_my_groups(me, p_groups); al uuid[];
 begin
   if p_recipient is not null and not wl_sees_list(me, p_recipient) then raise exception 'not_allowed'; end if;
+  if p_also is not null then
+    select coalesce(array_agg(x order by o), '{}') into al from (select distinct on (x) x, o from unnest(p_also) with ordinality u(x, o)
+      where x is not null and x is distinct from p_recipient order by x, o) q;
+    if p_recipient is null then al := '{}'; end if;
+    if cardinality(al) > 10 or exists (select 1 from unnest(al) x where not wl_sees_list(me, x)) then raise exception 'not_allowed'; end if;
+  end if;
   if p_id is null then
-    insert into wl_items (recipient_id, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible, groups, only_me)
-    values (p_recipient, me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
+    insert into wl_items (recipient_id, also_for, added_by_id, title, url, image_url, price, notes, priority, tags, shop, city, occasion_id, visible, groups, only_me)
+    values (p_recipient, coalesce(al, '{}'), me, btrim(p_title), nullif(btrim(p_url), ''), nullif(btrim(p_image_url), ''), p_price,
             nullif(btrim(p_notes), ''), coalesce(p_priority, 2), coalesce(p_tags, '{}'),
             nullif(btrim(p_shop), ''), nullif(btrim(p_city), ''), p_occasion,
             coalesce(p_visible, p_recipient is null or p_recipient = me), gs,
@@ -543,6 +556,7 @@ begin
   else
     update wl_items i set
       recipient_id = p_recipient, title = btrim(p_title), url = nullif(btrim(p_url), ''),
+      also_for = case when p_recipient is null then '{}' when al is null then array_remove(i.also_for, p_recipient) else al end,
       image_url = nullif(btrim(p_image_url), ''), price = p_price, notes = nullif(btrim(p_notes), ''),
       priority = coalesce(p_priority, 2), tags = coalesce(p_tags, '{}'), shop = nullif(btrim(p_shop), ''),
       city = nullif(btrim(p_city), ''), occasion_id = p_occasion, visible = coalesce(p_visible, i.visible),
@@ -622,7 +636,7 @@ begin
   if p_claim then
     if not wl_reaches(p_id, me) then raise exception 'not_allowed'; end if;
     update wl_items i set claimed_by_id = me
-     where i.id = p_id and i.recipient_id is not null and i.recipient_id <> me and i.claimed_by_id is null
+     where i.id = p_id and i.recipient_id is not null and i.recipient_id <> me and not me = any (i.also_for) and i.claimed_by_id is null
        and not i.archived and i.given_at is null
        and not exists (select 1 from wl_contrib c where c.item_id = i.id);
     get diagnostics n = row_count;
@@ -652,7 +666,7 @@ begin
     return;
   end if;
   if it.id is null or not wl_reaches(p_id, me) then raise exception 'not_allowed'; end if;
-  if it.recipient_id is null or it.recipient_id = me or it.claimed_by_id is not null
+  if it.recipient_id is null or it.recipient_id = me or me = any (it.also_for) or it.claimed_by_id is not null
      or it.archived or it.given_at is not null then
     raise exception 'already_claimed';
   end if;
@@ -676,7 +690,7 @@ begin
   select * into it from wl_items i where i.id = p_id;
   if it.id is null or it.given_at is not null or it.archived or it.only_me or not (it.claimed_by_id = me or me = any (it.with_ids)) then raise exception 'not_allowed'; end if;
   select coalesce(array_agg(x order by o), '{}') into v from (select distinct on (x) x, o from unnest(coalesce(p_with, '{}')) with ordinality u(x, o)
-   where x <> it.claimed_by_id and x <> it.recipient_id and wl_in_circle(me, x) and wl_sees_list(x, it.recipient_id) order by x, o) q;
+   where x <> it.claimed_by_id and x <> it.recipient_id and not x = any (it.also_for) and wl_in_circle(me, x) and wl_sees_list(x, it.recipient_id) order by x, o) q;
   if cardinality(v) <> (select count(distinct x) from unnest(coalesce(p_with, '{}')) x where x <> it.claimed_by_id) or cardinality(v) > 20 then
     raise exception 'not_allowed';
   end if;
@@ -692,7 +706,7 @@ begin
   if it.id is null or it.given_at is null
      or not (it.added_by_id = me or me = any (coalesce(it.given_by_ids, array[it.given_by_id]))) then raise exception 'not_allowed'; end if;
   select array_agg(x order by o) into v from (select distinct on (x) x, o from unnest(p_givers) with ordinality u(x, o)
-    where wl_in_circle(me, x) and x <> it.recipient_id order by x, o) q;
+    where wl_in_circle(me, x) and x <> it.recipient_id and not x = any (it.also_for) order by x, o) q;
   if v is null or cardinality(v) <> (select count(distinct x) from unnest(p_givers) x) or cardinality(v) > 20 then raise exception 'not_allowed'; end if;
   update wl_items i set given_by_ids = v, given_by_id = v[1] where i.id = p_id;
 end $$;
@@ -716,14 +730,19 @@ end $$;
 
 -- record a gift from before the app existed
 drop function if exists public.wl_add_history(uuid, text, date, uuid, text);
+drop function if exists public.wl_add_history(uuid, text, date, uuid, text, uuid[]);
 create or replace function public.wl_add_history(p_recipient uuid, p_title text, p_given_at date, p_giver uuid, p_notes text,
-  p_givers uuid[] default null)      -- several givers; replaces p_giver when given
+  p_givers uuid[] default null,      -- several givers; replaces p_giver when given
+  p_also uuid[] default null)        -- the others it was also for
 returns uuid language plpgsql security definer set search_path = public as $$
-declare me uuid := wl_viewer(); v uuid; g uuid[] := coalesce(nullif(p_givers, '{}'), array[coalesce(p_giver, me)]);
+declare me uuid := wl_viewer(); v uuid; g uuid[] := coalesce(nullif(p_givers, '{}'), array[coalesce(p_giver, me)]); al uuid[];
 begin
   if not wl_in_circle(me, p_recipient) then raise exception 'not_allowed'; end if;
-  insert into wl_items (recipient_id, added_by_id, title, notes, given_at, given_by_id, purchased)
-  values (p_recipient, me, btrim(p_title), nullif(btrim(p_notes), ''), coalesce(p_given_at, current_date), g[1], true)
+  select coalesce(array_agg(x order by o), '{}') into al from (select distinct on (x) x, o from unnest(coalesce(p_also, '{}')) with ordinality u(x, o)
+    where x is not null and x <> p_recipient order by x, o) q;
+  if cardinality(al) > 10 or exists (select 1 from unnest(al) x where not wl_in_circle(me, x)) then raise exception 'not_allowed'; end if;
+  insert into wl_items (recipient_id, also_for, added_by_id, title, notes, given_at, given_by_id, purchased)
+  values (p_recipient, al, me, btrim(p_title), nullif(btrim(p_notes), ''), coalesce(p_given_at, current_date), g[1], true)
   returning id into v;
   perform wl_set_givers(v, g);
   return v;
@@ -1063,7 +1082,7 @@ grant execute on function
   public.wl_feedback_list(),
   public.wl_feedback_status(uuid, text, text),
   public.wl_save_profile(uuid, text, date, text, text, text[], text, text, numeric),
-  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[], boolean),
+  public.wl_save_item(uuid, uuid, text, text, text, numeric, text, int, text[], text, text, uuid, boolean, uuid[], boolean, uuid[]),
   public.wl_idea_owned(uuid, text, boolean),
   public.wl_set_visible(uuid, boolean),
   public.wl_assign(uuid, uuid),
@@ -1072,7 +1091,7 @@ grant execute on function
   public.wl_contribute(uuid, numeric),
   public.wl_set_purchased(uuid, boolean),
   public.wl_mark_given(uuid, date),
-  public.wl_add_history(uuid, text, date, uuid, text, uuid[]),
+  public.wl_add_history(uuid, text, date, uuid, text, uuid[], uuid[]),
   public.wl_claim_with(uuid, uuid[]),
   public.wl_set_vis(uuid, text),
   public.wl_save_prefs(uuid, jsonb, text, text),
