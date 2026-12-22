@@ -444,3 +444,6 @@ html[data-season=candy] .band{background:repeating-linear-gradient(135deg,var(--
 
 .card.compact .author{margin:0;font-size:13px}
 .card.serie.compact .vbar{margin-top:2px}
+
+.bookList li>div p.note{margin:.3rem 0;font-size:.85rem}
+.bookList li>div a{font-size:.85rem}

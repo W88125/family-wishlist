@@ -81,3 +81,25 @@ export async function lookupSeries(title, author = '') {
     sources: [lib?.author && 'BnF', manga && 'AniList', docs.length && 'Open Library'].filter(Boolean) };
   return out.author || out.total || out.image ? out : null;
 }
+
+// One book, from its title alone: up to 3 likely matches [{title, author, year, pages, image, link, about}].
+// Open Library first (covers, pages, a summary for the best match); the BnF gives at least an author for French books it lacks.
+export async function lookupBook(title) {
+  const q = title.replace(/\s*[-–(].*$/, '').trim() || title, want = norm(q);
+  const r = await get('https://openlibrary.org/search.json?limit=10&fields=key,title,author_name,cover_i,first_publish_year,number_of_pages_median&q='
+    + encodeURIComponent(q), 'json').catch(() => null);
+  const docs = (r?.docs || []).filter(d => d.author_name?.length)
+    .map(d => ({ d, fit: norm(d.title) === want ? 3 : norm(d.title).startsWith(want) || want.startsWith(norm(d.title)) ? 2 : 0 }))
+    .filter(x => x.fit).sort((a, b) => b.fit - a.fit).slice(0, 3)
+    .map(({ d }) => ({ title: d.title, author: d.author_name.slice(0, 2).join(', '), year: d.first_publish_year || null, pages: d.number_of_pages_median || null,
+      image: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` : null, link: 'https://openlibrary.org' + d.key, key: d.key }));
+  if (docs[0]) {
+    const w = await get('https://openlibrary.org' + docs[0].key + '.json', 'json').catch(() => null);
+    const about = typeof w?.description === 'string' ? w.description : w?.description?.value;
+    if (about) docs[0].about = about.replace(/\s*\(?\[source\][\s\S]*$/i, '').replace(/[-–—]{3,}[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
+  }
+  if (docs.length) return docs;
+  if (!r) throw new Error('lookup_failed');
+  const lib = await bnf(q, '').catch(() => null);
+  return lib?.author ? [{ title: q, author: lib.author, year: null, pages: null, image: null, link: 'https://catalogue.bnf.fr/rechercher.do?motRecherche=' + encodeURIComponent(q) }] : [];
+}

@@ -2,7 +2,7 @@ import { makeBackend } from './backend.js';
 import { t, getLang, setLang, applyStatic } from './i18n.js';
 import { THEMES, seasonFor, applyTheme, mascot } from './themes.js';
 import { IDEAS, TAGS, tagLabel, autoTags } from './ideas.js';
-import { lookupSeries } from './lookup.js';
+import { lookupSeries, lookupBook } from './lookup.js';
 import { parseNotes } from './quickadd.js';
 import { initFun, confetti, drawSparkles, greet } from './fun.js';
 import { openKids } from './kids.js';
@@ -368,6 +368,37 @@ function similarDialog(i) {
   });
 }
 
+/* ---------------- book info ---------------- */
+// looks the title up as a book; whoever added the idea can then mark it as one (Reading interest, cover, author in the notes)
+async function bookDialog(i) {
+  const own = i.added_by_id === S.me;
+  openDialog(t('bookInfo'), `<p class="note" role="status">${t('bookLooking')}</p>`, () => true, t('done'));
+  $('#dlgCancel').hidden = true;
+  let found;
+  try { found = await lookupBook(i.title); } catch { found = null; }
+  if (!$('#dlg').open) return;
+  if (!found) { $('#dlgBody').innerHTML = `<p class="warn">${t('bookFailed')}</p>`; return; }
+  if (!found.length) { $('#dlgBody').innerHTML = `<p class="note">${t('bookNone')}</p>`; return; }
+  const short = x => x.length > 320 ? x.slice(0, 320).replace(/\s+\S*$/, '') + '…' : x;
+  $('#dlgBody').innerHTML = `<ul class="simList bookList">${found.map((b, k) => `<li>
+      ${photoHtml(b.image, ['reading'], null, '')}
+      <div><b>${esc(b.title)}</b><span class="meta">✍️ ${esc(b.author)}${b.year ? ' · ' + b.year : ''}${b.pages ? ' · ' + t('bookPages', { n: b.pages }) : ''}</span>
+        ${b.about ? `<p class="note">${esc(short(b.about))}</p>` : ''}
+        <a href="${esc(b.link)}" target="_blank" rel="noopener noreferrer">${t('bookMore')}</a></div>
+      ${own ? `<button type="button" class="btn ghost small" data-k="${k}">${t('bookThis')}</button>` : ''}</li>`).join('')}</ul>
+    <p class="note">${t(own ? 'bookNote' : 'bookNoteOther')}</p>`;
+  $('#dlgBody .bookList').addEventListener('click', async e => {
+    const btn = e.target.closest('button[data-k]'); if (!btn) return;
+    const b = found[+btn.dataset.k], tags = [...new Set([...(i.tags || []), 'reading'])];
+    const who = '✍️ ' + b.author, notes = (i.notes || '').includes(b.author) ? i.notes || '' : [who, i.notes].filter(Boolean).join('\n');
+    btn.disabled = true;
+    const ok = await act('save_item', { p_id: i.id, p_recipient: i.recipient_id, p_title: i.title, p_url: i.url || null,
+      p_image_url: i.image_url || (safeImg(b.image) ? b.image : null), p_price: i.price, p_notes: notes.slice(0, 500), p_priority: i.priority,
+      p_tags: tags, p_shop: i.shop || null, p_city: i.city || '', p_occasion: i.occasion_id || null, p_visible: null }, t('bookSaved'));
+    if (ok !== false) $('#dlg').close(); else btn.disabled = false;
+  });
+}
+
 /* ---------------- details drop-down ---------------- */
 const openMore = new Set();
 const moreBox = (key, html) => `<details class="more" data-more="${esc(key)}"${openMore.has(key) ? ' open' : ''}><summary>${t('details')}</summary><div class="moreIn">${html}</div></details>`;
@@ -445,7 +476,7 @@ function card(i, extra = '') {
   const vo = visOf(i);
   const vis = own && !i.archived && !i.given_at ? `<button type="button" class="vis v-${vo}${i.visible ? ' on' : ''}" data-act="vis" data-id="${id}" aria-label="${esc(visLabel(i.recipient_id, vo))}. ${esc(visHint(i.recipient_id, vo))}" title="${esc(visHint(i.recipient_id, vo))}">${VIS_ICON[vo]} ${esc(visLabel(i.recipient_id, vo))}</button>`
     : forOther && i.visible && !forMe && !i.given_at ? `<span class="tag line">👁 ${t('visTo', { name: esc(nameOf(i.recipient_id)) })}</span>` : '';
-  if (!i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="similar" data-id="${id}">${t('similarIdeas')}</button>`;
+  if (!i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="similar" data-id="${id}">${t('similarIdeas')}</button><button type="button" class="link" data-act="book" data-id="${id}">📖 ${t(itemTags(i).includes('reading') ? 'bookInfo' : 'bookIsIt')}</button>`;
   if (own && !i.archived && !i.given_at) btns += `<button type="button" class="link" data-act="edit" data-id="${id}">${t('edit')}</button><button type="button" class="link" data-act="del" data-id="${id}">${t('remove')}</button>`;
 
   const links = !i.given_at && !i.archived ? searchLinks(i.title, platforms(), i.city || shopCity(), C.country || 'fr', c => t('shopsIn', { city: c })) : [];
@@ -1591,6 +1622,7 @@ $('#view').addEventListener('click', e => {
     case 'moreRecs': S.recOffset += 6; return renderRecs();
     case 'ai': return askAi(id);
     case 'similar': return it && similarDialog(it);
+    case 'book': return it && bookDialog(it);
     case 'useIdea': return itemDialog(null, { recipient: S.view, title: b.dataset.title, price: num(b.dataset.price), url: b.dataset.url || '', shop: b.dataset.shop || '', image: b.dataset.img || null, tags: (b.dataset.tags || '').split(' ').filter(x => TAGS[x]) });
     case 'addHistory': return historyDialog();
     case 'addOcc': return occasionDialog();
